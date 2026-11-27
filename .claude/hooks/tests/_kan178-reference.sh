@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# _kan178-reference.sh: shared helpers for the KAN-178 equivalence tests.
+#
+# KAN-178 makes the hooks start fewer processes. Every change except L8b must
+# keep each gate verdict exactly. These helpers let a test run the hook code
+# from before KAN-178 and the current code on the same input, then compare.
+#
+# kan178_reference_dir DEST PATH...
+#   Write each repo-relative PATH, as it was at KAN178_BASE (the commit before
+#   KAN-178), under DEST. It uses `git archive`, so it starts two processes in
+#   all. It fails when the commit is not in this clone, for example a shallow
+#   clone. A test must fail then, never pass without comparing.
+#
+# kan178_budget_init / kan178_budget_ok
+#   A time budget of KAN178_EQ_BUDGET seconds (default 90). A slow host, such
+#   as Git for Windows, compares a prefix of a corpus inside the test runner's
+#   120-second cap. A fast host compares the whole corpus. Each test prints
+#   how many cases it compared. A test that compares no case fails.
+#
+# This file defines functions only. It is not a test (no test_ prefix).
+
+KAN178_BASE=e5e9fef295f33c623e4da0bdcbefac619350d0bc
+
+kan178_repo_root() {
+  local here
+  here=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd) || return 1
+  git -C "$here" rev-parse --show-toplevel 2>/dev/null
+}
+
+kan178_reference_dir() {
+  local dest="$1" root
+  shift
+  root=$(kan178_repo_root) || {
+    echo "FAIL: cannot find the git checkout that holds this test" >&2
+    return 1
+  }
+  if ! git -C "$root" cat-file -e "${KAN178_BASE}^{commit}" 2>/dev/null; then
+    echo "FAIL: commit ${KAN178_BASE} (the KAN-178 base) is not in this clone." >&2
+    echo "      Fetch the full history (fetch-depth: 0) to run this test." >&2
+    return 1
+  fi
+  mkdir -p "$dest" || return 1
+  if ! git -C "$root" archive "$KAN178_BASE" -- "$@" | tar -x -C "$dest"; then
+    echo "FAIL: could not extract the KAN-178 base files: $*" >&2
+    return 1
+  fi
+  local p
+  for p in "$@"; do
+    if [ ! -e "$dest/$p" ]; then
+      echo "FAIL: the KAN-178 base has no $p" >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
+kan178_budget_init() {
+  KAN178_DEADLINE=$((SECONDS + ${KAN178_EQ_BUDGET:-90}))
+}
+
+kan178_budget_ok() {
+  [ "$SECONDS" -lt "${KAN178_DEADLINE:-0}" ]
+}
+
+# kan178_report LABEL COMPARED TOTAL MISMATCHES
+#   Print the comparison count. Return 1 on a mismatch or when no case ran.
+kan178_report() {
+  local label="$1" compared="$2" total="$3" bad="$4"
+  if [ "$compared" -lt "$total" ]; then
+    echo "NOTE: $label compared $compared of $total cases inside the ${KAN178_EQ_BUDGET:-90}s budget."
+  fi
+  if [ "$compared" -eq 0 ]; then
+    echo "FAIL: $label compared no case" >&2
+    return 1
+  fi
+  if [ "$bad" -ne 0 ]; then
+    echo "FAIL: $label found $bad mismatch(es) in $compared case(s)" >&2
+    return 1
+  fi
+  echo "PASS: $label matched the KAN-178 base in $compared of $total case(s)"
+  return 0
+}

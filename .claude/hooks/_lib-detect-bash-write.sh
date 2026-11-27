@@ -6,6 +6,12 @@ if [ -r "$_bdw_lib_dir/_lib-command-scrub.sh" ]; then
   # shellcheck source=/dev/null
   . "$_bdw_lib_dir/_lib-command-scrub.sh"
 fi
+# KAN-178 L1: the literal pre-check. Without this file the detector runs
+# every matcher, as before.
+if [ -r "$_bdw_lib_dir/_lib-gate-prefilter.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$_bdw_lib_dir/_lib-gate-prefilter.sh"
+fi
 unset _bdw_lib_dir
 
 _bdw_syntax() {
@@ -857,9 +863,67 @@ _bdw_match_script_runner() {
   return 1
 }
 
+# KAN-178 L1b: one grep for every matcher below the redirect check.
+#
+# Each part is a regex that its matcher needs to match before it can return
+# 0: the matcher's first grep, or a stronger grep that the matcher also
+# needs. `\bsed\b` stands for the sed in-place, sed `w` and quoted-source sed
+# checks, which all need it. When no part matches the syntax view, no matcher
+# and no quoted-source check can match, so the answer is "no write". Any
+# other grep status, including an error, runs the full chain as before.
+# test_kan178_write_detector_equivalence.sh removes each part in turn and
+# expects some corpus answer to change, so no part is dead.
+_BDW_ANY_MATCHER_PARTS=(
+  '\btee\b'
+  '\bsed\b'
+  '\bawk[[:space:]]+[^|;&]*-i[[:space:]]+inplace\b'
+  '(^|[;&|(]|&&|\|\|)[[:space:]]*(cp|mv|rm|dd|install)([[:space:]]|$)'
+  '\btar\b[^|;&]*--extract\b'
+  '\btar\b[[:space:]]+(-[A-Za-z]*x[A-Za-z]*|x[A-Za-z]*)\b'
+  '\bcurl\b[^|;&]*(--output\b|-o\b)'
+  '\bwget\b[^|;&]*(--output-document\b|-O\b)'
+  '\bgit[[:space:]]+([^|;&]*[[:space:]])?(log|diff)[[:space:]][^|;&]*--output(=|[[:space:]]|$)'
+  '(^|[^-[:alnum:]_.])sort[[:space:]][^|;&]*(-[A-Za-z0-9]*o[A-Za-z0-9]*[[:space:]]+|-o[^[:space:]=][^[:space:]]*|--output(=|[[:space:]]+))'
+  '\byq[[:space:]]+([^|;&]*[[:space:]])?(-[A-Za-z0-9]*i[A-Za-z0-9]*\b|--inplace\b)'
+  "$_BDW_PYTHON_DASH_C_RE"
+  "${_BDW_PYTHON_BIN}[[:space:]]+(-[[:space:]]+)?<<"
+  '\bnode[[:space:]]+(-[^e]*[[:space:]]+)?-e\b'
+  '\bnode\b[[:space:]]*<<'
+  '\bruby[[:space:]]+(-[^e]*[[:space:]]+)?-e\b'
+  '\bruby\b[[:space:]]*<<'
+  '\bperl[[:space:]]+(-[^e]*[[:space:]]+)?-e\b'
+  '\bphp[[:space:]]+(-[^r]*[[:space:]]+)?-r\b'
+  '\bgo[[:space:]]+run\b'
+  '\bdeno[[:space:]]+run\b'
+  '\bdeno[[:space:]]+[^-][^[:space:]]*\.(ts|js|mjs|tsx|jsx)\b'
+  '\bbun[[:space:]]+run\b'
+  '\bbun[[:space:]]+[^-][^[:space:]]*\.(ts|js|mjs|tsx|jsx)\b'
+)
+
+_bdw_join_any_matcher_parts() {
+  local part re=""
+  for part in "${_BDW_ANY_MATCHER_PARTS[@]}"; do
+    re="${re:+$re|}($part)"
+  done
+  _BDW_ANY_MATCHER_RE=$re
+}
+_bdw_join_any_matcher_parts
+
+# _bdw_any_matcher_may_match SYNTAX: 1 only when grep reports no match.
+_bdw_any_matcher_may_match() {
+  local rc=0
+  echo "$1" | grep -qE "$_BDW_ANY_MATCHER_RE" || rc=$?
+  [ "$rc" -ne 1 ]
+}
+
 bash_command_appears_to_write() {
   local raw="$1" cmd operators
   [ -z "$raw" ] && return 1
+  # KAN-178 L1: without one of the pre-check literals no matcher below can
+  # match, so answer without starting a process (_lib-gate-prefilter.sh).
+  if declare -F gate_bash_write_may_act >/dev/null 2>&1; then
+    gate_bash_write_may_act "$raw" || return 1
+  fi
   cmd=$(_bdw_syntax "$raw")
   operators=$(_bdw_operators "$raw")
 
@@ -871,6 +935,9 @@ bash_command_appears_to_write() {
   # Keep this list in step with _bdw_detects_other_write (#1414). A family
   # added here and not there reopens the sed `w` decoy gap for it.
   _bdw_match_redirection_any_segment "$operators" && return 0
+  # KAN-178 L1b: no part of the union matches, so no matcher below can.
+  # Keep _BDW_ANY_MATCHER_PARTS in step with this list.
+  _bdw_any_matcher_may_match "$cmd" || return 1
   _bdw_match_tee             "$cmd" && return 0
   _bdw_match_sed_inplace     "$cmd" && return 0
   _bdw_match_sed_write       "$cmd" && return 0
