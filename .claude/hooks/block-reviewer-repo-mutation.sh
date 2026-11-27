@@ -267,7 +267,10 @@ if [ -z "$ROOT" ] || [ ! -d "$ROOT/.claude/session" ]; then
 fi
 
 [ -n "$ROOT" ] || exit 0
-if command -v active_reviewer_marker_path >/dev/null 2>&1; then
+if command -v active_reviewer_marker_path_to >/dev/null 2>&1; then
+  # KAN-178 L7: the same path without a subshell.
+  active_reviewer_marker_path_to ACTIVE "$ROOT"
+elif command -v active_reviewer_marker_path >/dev/null 2>&1; then
   ACTIVE=$(active_reviewer_marker_path "$ROOT")
 else
   # Defensive fallback if the lib is missing — pre-#1376 fixed path, so a
@@ -331,6 +334,46 @@ if [ -z "$COMMAND" ]; then
   fi
   exit 0
 fi
+
+# KAN-178 L7: one grep for the first test of every check below. Each entry is
+# that check's first pattern, copied unchanged, in the same order. A check can
+# block only when its first pattern matches, so when no entry matches, the
+# answer is the exit 0 at the end of this file. Only a "no match" status
+# (1) exits here. Any other status runs the checks as before.
+# test_kan178_reviewer_lock_equivalence.sh fails when a check's first
+# pattern is missing from this list.
+_BRRM_FIRST_PATTERNS=(
+  '(^|&&|\|\||;|\|)[[:space:]]*([[:alnum:]_]+=[^[:space:];|&]+[[:space:]]+)*git[[:space:]]+([^;&|]*[[:space:]])?worktree[[:space:]]+add([[:space:];|&]|$)'
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?remote[[:space:]]+(add|remove|set-url|rename|prune|update|set-branches|set-head)([[:space:];|&]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?branch([[:space:]]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?config([[:space:]]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?reflog([[:space:]]|$)([^;&|]*[[:space:]])?(expire|delete|drop)([[:space:];|&]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?notes([[:space:]]|$)([^;&|]*[[:space:]])?(add|append|copy|edit|merge|prune|remove|rewrite|strip)([[:space:];|&]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?worktree([[:space:]]|$)([^;&|]*[[:space:]])?(lock|move|prune|remove|repair|unlock)([[:space:];|&]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?submodule([[:space:]]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?sparse-checkout([[:space:]]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?format-patch([[:space:]]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?rerere([[:space:]]|$)([^;&|]*[[:space:]])?(forget|clear)([[:space:];|&]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?maintenance([[:space:]]|$)([^;&|]*[[:space:]])?(run|start|stop|register|unregister|start)([[:space:];|&]|$)"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?fast-export([^;&|]*[[:space:]])--export-marks(=|[[:space:]])"
+  "(^|&&|\|\||;|\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?archive([^;&|]*[[:space:]])(-o=|-o[^[:space:];|&]+|-o[[:space:]]|--output=|--output[[:space:]])"
+  "(^|&&|\\|\\||;|\\|)[[:space:]]*git[[:space:]]+([^;&|]*[[:space:]])?(${MUTATING})([[:space:];|&]|$)"
+)
+_brrm_first_re=""
+for _brrm_p in "${_BRRM_FIRST_PATTERNS[@]}"; do
+  _brrm_first_re="${_brrm_first_re:+$_brrm_first_re|}($_brrm_p)"
+done
+case "$COMMAND" in
+  *git*)
+    _brrm_rc=0
+    printf '%s' "$COMMAND" | grep -qE "$_brrm_first_re" || _brrm_rc=$?
+    [ "$_brrm_rc" -eq 1 ] && exit 0
+    ;;
+  *)
+    # Every pattern needs the word git.
+    exit 0
+    ;;
+esac
 
 # `git worktree add` may provision an isolated checkout outside the ops fork
 # and managed workspace (AgDR-0147, AgDR-0205 / #1509). The MUTATING list below
