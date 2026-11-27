@@ -25,6 +25,78 @@
 # function fails EMPTY (echoes nothing). Do not fold the two together;
 # `_portfolio_canonicalize`'s callers rely on its fail-soft behaviour.
 
+# _path_dirname_to VAR PATH and _path_basename_to VAR PATH (KAN-178 L8c)
+# Store in VAR the value of $(dirname "$PATH") or $(basename "$PATH"),
+# without a process for a plain path. On Git for Windows each dirname or
+# basename call costs about half a second, and the ancestor climbs below
+# make one per path level. Bash only (printf -v).
+#
+# A plain path is non-empty, does not start with `-`, and holds no `//`,
+# backslash, newline or carriage return. Its only colon, if any, is the one
+# in a leading drive letter followed by `/` and at least one more byte
+# (C:/a). For such a path POSIX dirname and basename only remove characters
+# at `/` boundaries, which the expansions below do byte by byte (LC_ALL=C).
+# Git for Windows gives the same answers for it (dirname C:/a/b is C:/a,
+# dirname C:/a is C:). Any other path runs the real command: Git for Windows
+# dirname treats `\`, `C:` and `C:/` specially, `-x` is an option, and `//`
+# is implementation-defined.
+_path_plain() {
+  case "$1" in
+    ''|-*|*'\'*|*//*|*$'\n'*|*$'\r'*) return 1 ;;
+  esac
+  case "$1" in
+    *:*)
+      case "$1" in
+        [A-Za-z]:/?*)
+          case "${1#?:}" in
+            *:*) return 1 ;;
+          esac
+          ;;
+        *) return 1 ;;
+      esac
+      ;;
+  esac
+  return 0
+}
+
+_path_dirname_to() {
+  local __pdn_p="$2" __pdn_s
+  if ! _path_plain "$__pdn_p"; then
+    __pdn_s=$(dirname "$__pdn_p")
+    printf -v "$1" '%s' "$__pdn_s"
+    return 0
+  fi
+  local LC_ALL=C
+  # With no `//`, at most one trailing slash.
+  __pdn_s=${__pdn_p%/}
+  case "$__pdn_s" in
+    '') __pdn_s=/ ;;
+    */*)
+      __pdn_s=${__pdn_s%/*}
+      [ -n "$__pdn_s" ] || __pdn_s=/
+      ;;
+    *) __pdn_s=. ;;
+  esac
+  printf -v "$1" '%s' "$__pdn_s"
+}
+
+_path_basename_to() {
+  local __pbn_p="$2" __pbn_s
+  if ! _path_plain "$__pbn_p"; then
+    __pbn_s=$(basename "$__pbn_p")
+    printf -v "$1" '%s' "$__pbn_s"
+    return 0
+  fi
+  local LC_ALL=C
+  if [ "$__pbn_p" = / ]; then
+    __pbn_s=/
+  else
+    __pbn_s=${__pbn_p%/}
+    __pbn_s=${__pbn_s##*/}
+  fi
+  printf -v "$1" '%s' "$__pbn_s"
+}
+
 # Resolve directory links in PATH without depending on GNU coreutils.
 # Walk up to the nearest existing ancestor, physically resolve its directory
 # (`pwd -P` follows links), then append the remaining tail literally.
@@ -39,17 +111,18 @@
 # ~/link-into-repo → the ops fork) would compare as "outside" the repo
 # under a naive string-prefix check, silently bypassing the gate.
 _resolve_real_path() {
-  local p="$1" dir tail="" up
+  local p="$1" dir tail="" up base
   [ -n "$p" ] || return 0
   dir="$p"
   while [ -n "$dir" ] && [ "$dir" != "/" ] && [ ! -e "$dir" ]; do
+    _path_basename_to base "$dir"
     if [ -z "$tail" ]; then
-      tail="$(basename "$dir")"
+      tail="$base"
     else
-      tail="$(basename "$dir")/$tail"
+      tail="$base/$tail"
     fi
     # Git for Windows dirname returns `C:` unchanged; stop there as at `/`.
-    up="$(dirname "$dir")"; [ "$up" = "$dir" ] && break; dir="$up"
+    _path_dirname_to up "$dir"; [ "$up" = "$dir" ] && break; dir="$up"
   done
   if [ ! -e "$dir" ]; then
     return 0
@@ -58,9 +131,11 @@ _resolve_real_path() {
     dir="$(cd "$dir" 2>/dev/null && pwd -P)"
   else
     local parent
-    parent="$(cd "$(dirname "$dir")" 2>/dev/null && pwd -P)"
+    _path_dirname_to up "$dir"
+    parent="$(cd "$up" 2>/dev/null && pwd -P)"
     if [ -n "$parent" ]; then
-      dir="$parent/$(basename "$dir")"
+      _path_basename_to base "$dir"
+      dir="$parent/$base"
     else
       dir=""
     fi

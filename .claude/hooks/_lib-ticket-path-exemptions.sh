@@ -14,12 +14,23 @@
 # Returns 0 when the path is meta/docs-exempt (no ticket required).
 # Returns 1 when the caller must continue through the ticket gate.
 
+# _ticket_path_dirname_to VAR PATH: VAR gets $(dirname "$PATH"). It uses
+# _path_dirname_to from _lib-path-resolve.sh when a gate loaded it, which
+# starts no process for a plain path (KAN-178 L8c), and dirname otherwise.
+_ticket_path_dirname_to() {
+  if declare -F _path_dirname_to >/dev/null 2>&1; then
+    _path_dirname_to "$1" "$2"
+  else
+    printf -v "$1" '%s' "$(dirname "$2")"
+  fi
+}
+
 # Nearest existing ancestor of a path (handles not-yet-created files).
 _ticket_path_existing_dir() {
   local dir="$1" up
   while [ -n "$dir" ] && [ "$dir" != "/" ] && [ ! -d "$dir" ]; do
     # Git for Windows dirname returns `C:` unchanged; stop there as at `/`.
-    up=$(dirname "$dir"); [ "$up" = "$dir" ] && break; dir="$up"
+    _ticket_path_dirname_to up "$dir"; [ "$up" = "$dir" ] && break; dir="$up"
   done
   [ -d "$dir" ] && printf '%s' "$dir"
 }
@@ -76,8 +87,9 @@ _ticket_path_canonicalize_raw() {
   # keep every component below it, including directories that do not exist
   # yet. Dropping them would collapse .claude/worktrees/<new>/src/a.ts to
   # .claude/a.ts and make it exempt.
-  local anc="" rest="" real_anc=""
-  anc=$(_ticket_path_existing_dir "$(dirname "$joined")")
+  local anc="" rest="" real_anc="" jdir=""
+  _ticket_path_dirname_to jdir "$joined"
+  anc=$(_ticket_path_existing_dir "$jdir")
   if [ -n "$anc" ]; then
     real_anc=$(cd "$anc" 2>/dev/null && pwd -P) || real_anc=""
   fi
@@ -117,7 +129,9 @@ ticket_path_own_toplevel() {
     canon=$(_ticket_path_canonicalize "$file_path")
   fi
   [ -n "$canon" ] || return 0
-  fp_dir=$(_ticket_path_existing_dir "$(dirname "$canon")")
+  local cdir=""
+  _ticket_path_dirname_to cdir "$canon"
+  fp_dir=$(_ticket_path_existing_dir "$cdir")
   if [ -n "$fp_dir" ]; then
     own_root=$(git -C "$fp_dir" rev-parse --show-toplevel 2>/dev/null) || own_root=""
   fi

@@ -145,6 +145,17 @@ if [ -f "$_RATC_HOOK_DIR/_lib-ticket-path-exemptions.sh" ]; then
   . "$_RATC_HOOK_DIR/_lib-ticket-path-exemptions.sh"
 fi
 
+# _ratc_dirname_to VAR PATH: VAR gets $(dirname "$PATH"). KAN-178 L8c: use
+# _path_dirname_to from _lib-path-resolve.sh, which starts no process for a
+# plain path, when that file loaded. Otherwise run dirname, as before.
+_ratc_dirname_to() {
+  if declare -F _path_dirname_to >/dev/null 2>&1; then
+    _path_dirname_to "$1" "$2"
+  else
+    printf -v "$1" '%s' "$(dirname "$2")"
+  fi
+}
+
 # ------------------------------------------------------------------------------
 # _ratc_quoted_origin_hint TOOL_NAME
 #
@@ -262,7 +273,7 @@ _ratc_path_has_symlink_component() {
     # paths unchanged: `dirname '/\'` is `/\` and `dirname 'C:'` is `C:`.
     # Such a path is the top of its own chain and was checked just above,
     # so stop here as at `/`. Without this stop the loop never ends.
-    parent="$(dirname "$probe")"
+    _ratc_dirname_to parent "$probe"
     [ "$parent" = "$probe" ] && break
     probe="$parent"
   done
@@ -344,10 +355,10 @@ _ratc_evaluate_target() {
         # Absolute path — find the nearest existing ancestor directory.
         # dirname works on non-existent files; the while loop handles the
         # case where the new file's parent dir doesn't exist yet.
-        _fp_dir="$(dirname "$FILE_PATH")"
+        _ratc_dirname_to _fp_dir "$FILE_PATH"
         while [ -n "$_fp_dir" ] && [ "$_fp_dir" != "/" ] && [ ! -d "$_fp_dir" ]; do
           # Git for Windows dirname returns `C:` unchanged; stop there as at `/`.
-          _fp_up="$(dirname "$_fp_dir")"; [ "$_fp_up" = "$_fp_dir" ] && break; _fp_dir="$_fp_up"
+          _ratc_dirname_to _fp_up "$_fp_dir"; [ "$_fp_up" = "$_fp_dir" ] && break; _fp_dir="$_fp_up"
         done
         if [ -d "$_fp_dir" ]; then
           REPO_ROOT=$(git -C "$_fp_dir" rev-parse --show-toplevel 2>/dev/null)
@@ -607,7 +618,7 @@ _ratc_evaluate_target() {
       _og_probe="$_og_real_target"
       while [ -n "$_og_probe" ] && [ "$_og_probe" != "/" ] && [ ! -d "$_og_probe" ]; do
         # Git for Windows dirname returns `C:` unchanged; stop there as at `/`.
-        _og_up="$(dirname "$_og_probe")"; [ "$_og_up" = "$_og_probe" ] && break; _og_probe="$_og_up"
+        _ratc_dirname_to _og_up "$_og_probe"; [ "$_og_up" = "$_og_probe" ] && break; _og_probe="$_og_up"
       done
       if [ -n "$_og_probe" ] && [ -d "$_og_probe" ]; then
         _og_git_root=$(git -C "$_og_probe" rev-parse --show-toplevel 2>/dev/null) || _og_git_root=""
