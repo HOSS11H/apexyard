@@ -74,3 +74,91 @@ gate_bash_write_may_act() {
   _gp_heredoc_probe "$s" || return 0
   return 1
 }
+
+# --- Always-run Bash gates (dispatch-bash.sh, KAN-178 L6) -------------------
+# gate_may_act GATE COMMAND HOOK_DIR REVIEW_ROOT
+#   1 when GATE is certain to exit 0 with no output for a Bash payload whose
+#   command is COMMAND, so the dispatcher can skip it. 0 ("may act") for
+#   every other case, including a gate that is not listed here.
+#
+#   The dispatcher asks only when it parsed a non-empty command and the tool
+#   name Bash from the payload. Each gate reads those same two values. A gate
+#   that the dispatcher skips must find nothing to do on every path that can
+#   print or block. Each case below names the literal that every such path
+#   needs:
+#     block-privileged-escalation.sh     sudo, --admin, push, --no-verify,
+#                                        assume-role, activate-service-account
+#     warn-isolated-build-risk.sh        /tmp, /var/folders, reset, clean,
+#                                        checkout
+#     block-ambient-tracker-repo.sh      issue or pr
+#     require-orbit-slice-for-ticket.sh  create or `api repos/` (the gate's
+#                                        own first test)
+#     require-active-ticket.sh, require-migration-ticket.sh,
+#     warn-review-marker-write.sh        a write literal
+#                                        (gate_bash_write_may_act), with
+#                                        _lib-detect-bash-write.sh in place
+#     block-reviewer-repo-mutation.sh    git, and an armed review lock
+#   A backslash anywhere means "may act": a scan view can join a line
+#   continuation, and echo can expand an escape when xpg_echo is on.
+gate_may_act() {
+  local gate="$1" s="$2" dir="$3" root="${4:-}" active legacy
+  case "$s" in
+    *'\'*) return 0 ;;
+  esac
+  case "$gate" in
+    block-privileged-escalation.sh)
+      case "$s" in
+        *sudo*|*--admin*|*push*|*--no-verify*|*assume-role*|*activate-service-account*) return 0 ;;
+      esac
+      ;;
+    warn-isolated-build-risk.sh)
+      case "$s" in
+        */tmp*|*/var/folders*|*reset*|*clean*|*checkout*) return 0 ;;
+      esac
+      ;;
+    block-ambient-tracker-repo.sh)
+      case "$s" in
+        *issue*|*pr*) return 0 ;;
+      esac
+      ;;
+    require-orbit-slice-for-ticket.sh)
+      case "$s" in
+        *create*|*'api repos/'*) return 0 ;;
+      esac
+      ;;
+    require-active-ticket.sh|require-migration-ticket.sh|warn-review-marker-write.sh)
+      # Without the detector library each gate takes another path.
+      [ -f "$dir/_lib-detect-bash-write.sh" ] && [ -r "$dir/_lib-detect-bash-write.sh" ] || return 0
+      gate_bash_write_may_act "$s" && return 0
+      ;;
+    block-reviewer-repo-mutation.sh)
+      case "$s" in
+        *git*) ;;
+        *) return 1 ;;
+      esac
+      # The gate exits 0 with no output when neither its session marker nor
+      # the legacy shared marker exists. It reads them under REVIEW_ROOT
+      # only when REVIEW_ROOT/.claude/session is a directory.
+      [ -n "$root" ] && [ -d "$root/.claude/session" ] || return 0
+      legacy="$root/.claude/session/active-reviewer"
+      if [ -f "$dir/_lib-review-markers.sh" ]; then
+        [ -r "$dir/_lib-review-markers.sh" ] || return 0
+        # shellcheck source=/dev/null
+        . "$dir/_lib-review-markers.sh" || return 0
+        command -v active_reviewer_marker_path >/dev/null 2>&1 || return 0
+        if command -v active_reviewer_marker_path_to >/dev/null 2>&1; then
+          active_reviewer_marker_path_to active "$root"
+        else
+          active=$(active_reviewer_marker_path "$root")
+        fi
+      else
+        active=$legacy
+      fi
+      if [ -f "$active" ] || [ -f "$legacy" ]; then
+        return 0
+      fi
+      ;;
+    *) return 0 ;;
+  esac
+  return 1
+}

@@ -68,6 +68,15 @@ if [ -r "$HOOK_DIR/_lib-extract-pr.sh" ]; then
   . "$HOOK_DIR/_lib-extract-pr.sh"
 fi
 
+# The ops root that block-reviewer-repo-mutation.sh reads its review lock
+# under: $(cd "$HOOK_DIR/../.." && pwd -P). HOOK_DIR is a physical path from
+# pwd -P, so with three or more components its grandparent string is that
+# value (KAN-178 L6). Otherwise ask cd.
+case "$HOOK_DIR" in
+  /?*/?*/?*) _review_root=${HOOK_DIR%/*}; _review_root=${_review_root%/*} ;;
+  *) _review_root="$(cd "$HOOK_DIR/../.." && pwd -P)" || _review_root="" ;;
+esac
+
 run_hook() {
   local script="$1" rc=0
   # A hook may warn or fail for an unrelated reason, but only exit 2 blocks
@@ -78,7 +87,7 @@ run_hook() {
       if APEXYARD_OPS_SCOPE_GUARD=1 "$HOOK_DIR/$script" <<<"$INPUT"; then :; else rc=$?; fi
       ;;
     block-reviewer-repo-mutation.sh)
-      if APEXYARD_REVIEW_OPS_ROOT="$(cd "$HOOK_DIR/../.." && pwd -P)" "$HOOK_DIR/$script" <<<"$INPUT"; then :; else rc=$?; fi
+      if APEXYARD_REVIEW_OPS_ROOT="$_review_root" "$HOOK_DIR/$script" <<<"$INPUT"; then :; else rc=$?; fi
       ;;
     *)
       if "$HOOK_DIR/$script" <<<"$INPUT"; then :; else rc=$?; fi
@@ -171,6 +180,19 @@ run_merge_gate_hook() {
 # APEXYARD_DISPATCH_GATE: Bash|tracker_pr_merge *|require-architecture-review.sh
 
 # Hooks without a command predicate are safety checks for every Bash call.
+# KAN-178 L6: skip a gate that a pre-check in _lib-gate-prefilter.sh shows
+# is certain to exit 0 with no output for this command. The pre-checks run
+# only for a payload whose command and tool name parsed, and only when the
+# payload and pre-check libraries are both in place. Otherwise every gate
+# runs, as before.
+_gate_skip_ok=0
+if [ "$_have_hook_input" -eq 1 ] && [ -n "$COMMAND" ] && [ "$TOOL_NAME" = "Bash" ] \
+   && [ -r "$HOOK_DIR/_lib-gate-prefilter.sh" ]; then
+  # shellcheck source=/dev/null
+  if . "$HOOK_DIR/_lib-gate-prefilter.sh" && command -v gate_may_act >/dev/null 2>&1; then
+    _gate_skip_ok=1
+  fi
+fi
 for script in \
   block-ambient-tracker-repo.sh \
   block-privileged-escalation.sh \
@@ -181,6 +203,9 @@ for script in \
   warn-review-marker-write.sh \
   warn-isolated-build-risk.sh \
   block-reviewer-repo-mutation.sh; do
+  if [ "$_gate_skip_ok" -eq 1 ] && ! gate_may_act "$script" "$COMMAND" "$HOOK_DIR" "$_review_root"; then
+    continue
+  fi
   run_hook "$script"
 done
 
