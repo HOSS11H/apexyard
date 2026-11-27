@@ -202,31 +202,10 @@ fi
 MARKER_HOME="${OPS_ROOT:-$REPO_ROOT}"
 MARKER_HOME="${MARKER_HOME:-.}"
 
-# Resolve the workspace dir (defaults to $OPS_ROOT/workspace; v2
-# split-portfolio adopters point at the private sibling repo).
-# Used by the sourced shared marker resolver below.
-# shellcheck disable=SC2034
-WORKSPACE_DIR="$OPS_ROOT/workspace"
-
-if [ -n "$OPS_ROOT" ] && [ -f "$HOOK_DIR/_lib-portfolio-paths.sh" ] && [ -f "$HOOK_DIR/_lib-read-config.sh" ]; then
-  # shellcheck source=/dev/null
-  . "$HOOK_DIR/_lib-read-config.sh"
-  # shellcheck source=/dev/null
-  . "$HOOK_DIR/_lib-portfolio-paths.sh"
-  resolved_ws=$(portfolio_workspace_dir 2>/dev/null)
-  if [ -n "$resolved_ws" ]; then
-    # Used by the sourced shared marker resolver below.
-    # shellcheck disable=SC2034
-    WORKSPACE_DIR="$resolved_ws"
-  fi
-fi
-
-# Marker resolution is shared with require-active-ticket.sh. Load it only after
-# WORKSPACE_DIR has received adopter overrides so both gates see the same roots.
-if [ -f "$HOOK_DIR/_lib-active-ticket.sh" ]; then
-  # shellcheck source=/dev/null
-  . "$HOOK_DIR/_lib-active-ticket.sh"
-fi
+# KAN-178 L8a: the workspace dir and the shared marker resolver are loaded
+# further down, after the migration-path checks. Only _rmt_check_target
+# reads them, so a write that is not a migration no longer pays for the
+# portfolio config lookup.
 
 # --------- Load project-config overrides ---------
 MIGRATION_LABEL="migration"
@@ -538,6 +517,48 @@ if [ "${APEXYARD_SELECTION_TEST:-}" = "1" ]; then
     printf '%s\n' "$FILE_PATH"
   fi
   exit 0
+fi
+
+# KAN-178 L8a: a Bash command with no migration target exits 0, as the
+# final check below does after its loop runs no target. Answer that before
+# the workspace and marker lookups.
+if [ "$TOOL_NAME" = "Bash" ]; then
+  _rmt_any=0
+  while IFS= read -r _tgt; do
+    [ -z "$_tgt" ] && continue
+    _rmt_is_meta_exempt "$_tgt" && continue
+    if is_migration_path "$_tgt"; then
+      _rmt_any=1
+      break
+    fi
+  done <<< "$BASH_TARGETS"
+  [ "$_rmt_any" -eq 1 ] || exit 0
+fi
+
+# Resolve the workspace dir (defaults to $OPS_ROOT/workspace; v2
+# split-portfolio adopters point at the private sibling repo).
+# Used by the sourced shared marker resolver below.
+# shellcheck disable=SC2034
+WORKSPACE_DIR="$OPS_ROOT/workspace"
+
+if [ -n "$OPS_ROOT" ] && [ -f "$HOOK_DIR/_lib-portfolio-paths.sh" ] && [ -f "$HOOK_DIR/_lib-read-config.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$HOOK_DIR/_lib-read-config.sh"
+  # shellcheck source=/dev/null
+  . "$HOOK_DIR/_lib-portfolio-paths.sh"
+  resolved_ws=$(portfolio_workspace_dir 2>/dev/null)
+  if [ -n "$resolved_ws" ]; then
+    # Used by the sourced shared marker resolver below.
+    # shellcheck disable=SC2034
+    WORKSPACE_DIR="$resolved_ws"
+  fi
+fi
+
+# Marker resolution is shared with require-active-ticket.sh. Load it only after
+# WORKSPACE_DIR has received adopter overrides so both gates see the same roots.
+if [ -f "$HOOK_DIR/_lib-active-ticket.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$HOOK_DIR/_lib-active-ticket.sh"
 fi
 
 _rmt_check_target() {
