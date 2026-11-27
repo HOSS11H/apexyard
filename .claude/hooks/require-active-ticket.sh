@@ -67,7 +67,17 @@
 # _lib-path-resolve.sh's own header comment for the full rationale.
 # The helper leaves a symlink at the final component unchanged. Both
 # exemptions below also check target components for symlinks.
-_RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+# KAN-178 L5: for a plain absolute $0 with a directory part, ${0%/*} is the
+# value that `cd "$(dirname "$0")" && pwd` prints, so no subshell is needed.
+# A plain path has no //, no . or .. segment, and names a directory.
+case "$0" in
+  /*/*) _RATC_HOOK_DIR=${0%/*} ;;
+  *) _RATC_HOOK_DIR="" ;;
+esac
+case "$_RATC_HOOK_DIR" in
+  ''|*//*|*/./*|*/../*|*/.|*/..) _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+  *) [ -d "$_RATC_HOOK_DIR" ] || _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+esac
 
 # Stale-hook notice (#1449). Advisory: appended to the refusal below when
 # upstream's copy of this gate or a `_lib-*.sh` it sources has changed since
@@ -413,7 +423,8 @@ _ratc_evaluate_target() {
   # session-pin resolver in _lib-ops-root.sh can still locate the ops fork
   # from the pin written at session-start, regardless of start dir.
   local HOOK_DIR OPS_ROOT="" r parent _ratc_hook_root="" _ratc_cwd_root="" _ratc_session_root=""
-  HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+  # KAN-178 L5: the same value, computed once at the top of this file.
+  HOOK_DIR="$_RATC_HOOK_DIR"
   if [ -f "$HOOK_DIR/_lib-ops-root.sh" ]; then
     # shellcheck source=/dev/null
     . "$HOOK_DIR/_lib-ops-root.sh"
@@ -742,9 +753,23 @@ MSG
 # ------------------------------------------------------------------------------
 # Dispatch
 # ------------------------------------------------------------------------------
-INPUT=$(cat)
-TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
-FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null)
+# KAN-178 L5: read stdin and the three payload fields with builtins and one
+# jq call (_lib-hook-input.sh). The values are the ones the old per-field
+# commands gave. Without that file, read them as before.
+COMMAND=""
+if [ -r "$_RATC_HOOK_DIR/_lib-hook-input.sh" ] && . "$_RATC_HOOK_DIR/_lib-hook-input.sh"; then
+  hook_read_stdin INPUT
+  hook_json_fields echo "$INPUT" \
+    TOOL_NAME '.tool_name // empty' \
+    FILE_PATH '.tool_input.file_path // .tool_input.path // empty' \
+    COMMAND '.tool_input.command // empty'
+  _RATC_HAVE_COMMAND=1
+else
+  INPUT=$(cat)
+  TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
+  FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null)
+  _RATC_HAVE_COMMAND=0
+fi
 
 # If jq cannot decode the envelope, do not silently allow an edit/write tool
 # call. The raw check is intentionally limited to tool names whose payloads can
@@ -772,13 +797,15 @@ fi
 # _lib-detect-bash-write helper for the matcher details and design
 # choice (false-negatives preferred over false-positives).
 if [ "$TOOL_NAME" = "Bash" ]; then
-  COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  if [ "$_RATC_HAVE_COMMAND" -ne 1 ]; then
+    COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  fi
   if [ -z "$COMMAND" ]; then
     exit 0
   fi
 
   # Source the bash-write detector. Library lives next to this hook.
-  HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+  HOOK_DIR="$_RATC_HOOK_DIR"
   if [ ! -f "$HOOK_DIR/_lib-detect-bash-write.sh" ]; then
     # Library missing — fall back to non-Bash behavior to avoid bricking
     # the hook entirely.

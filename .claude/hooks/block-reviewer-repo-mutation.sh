@@ -20,10 +20,27 @@
 
 set -u
 
-INPUT=$(cat)
-COMMAND=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null || true)
+# KAN-178 L5: for a plain absolute path with a directory part, the path up to
+# its last slash is the value that `cd "$(dirname P)" && pwd` prints, so no
+# subshell is needed.
+case "${BASH_SOURCE[0]}" in
+  /*/*) HOOK_DIR=${BASH_SOURCE[0]%/*} ;;
+  *) HOOK_DIR="" ;;
+esac
+case "$HOOK_DIR" in
+  ''|*//*|*/./*|*/../*|*/.|*/..) HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) ;;
+  *) [ -d "$HOOK_DIR" ] || HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) ;;
+esac
 
-HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
+# KAN-178 L5: read stdin and the command with builtins and one jq call
+# (_lib-hook-input.sh). Without that file, read them as before.
+if [ -n "$HOOK_DIR" ] && [ -r "$HOOK_DIR/_lib-hook-input.sh" ] && . "$HOOK_DIR/_lib-hook-input.sh"; then
+  hook_read_stdin INPUT
+  hook_json_fields keep "$INPUT" COMMAND '.tool_input.command // empty'
+else
+  INPUT=$(cat)
+  COMMAND=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null || true)
+fi
 if [ -f "$HOOK_DIR/_lib-review-markers.sh" ]; then
   # shellcheck source=/dev/null
   . "$HOOK_DIR/_lib-review-markers.sh"

@@ -2,14 +2,37 @@
 # Dispatch Claude Code Bash calls to the matching existing ApexYard hooks.
 set -euo pipefail
 
-HOOK_DIR="$(cd "$(dirname "$0")" && pwd -P)"
-INPUT=$(cat)
+# KAN-178 L5: cd into ${0%/*} instead of $(dirname "$0") when $0 holds a
+# slash. Both name the same directory, and pwd -P prints its physical path.
+case "$0" in
+  */*) _hook_dir_src=${0%/*}; [ -n "$_hook_dir_src" ] || _hook_dir_src=/ ;;
+  *) _hook_dir_src=$(dirname "$0") ;;
+esac
+HOOK_DIR="$(cd "$_hook_dir_src" && pwd -P)"
+unset _hook_dir_src
+# KAN-178 L5: read stdin and the payload fields with builtins and one jq
+# call (_lib-hook-input.sh). Without that file, read them as before.
+_have_hook_input=0
+if [ -r "$HOOK_DIR/_lib-hook-input.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$HOOK_DIR/_lib-hook-input.sh" && _have_hook_input=1
+fi
+if [ "$_have_hook_input" -eq 1 ]; then
+  hook_read_stdin INPUT
+else
+  INPUT=$(cat)
+fi
 # Do not let a missing or broken jq abort dispatch with exit 127. Claude
 # Code only blocks on exit 2. Merge gates already fail closed on a raw
 # merge-shaped payload when they cannot parse the command (T13).
 COMMAND=""
+TOOL_NAME=""
 if command -v jq >/dev/null 2>&1; then
-  COMMAND=$(jq -r '.tool_input.command // empty' <<<"$INPUT" 2>/dev/null) || COMMAND=""
+  if [ "$_have_hook_input" -eq 1 ]; then
+    hook_json_fields strict "$INPUT" COMMAND '.tool_input.command // empty' TOOL_NAME '.tool_name // empty'
+  else
+    COMMAND=$(jq -r '.tool_input.command // empty' <<<"$INPUT" 2>/dev/null) || COMMAND=""
+  fi
 fi
 if [ "$COMMAND" = "null" ]; then
   COMMAND=""

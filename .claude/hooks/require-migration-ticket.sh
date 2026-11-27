@@ -46,7 +46,16 @@
 
 # Hook dir + shared libs. Sourced before the first meta-exempt check so
 # Write/Edit targets and Bash targets use the same helpers (AgDR-0219).
-HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+# KAN-178 L5: for a plain absolute $0 with a directory part, ${0%/*} is the
+# value that `cd "$(dirname "$0")" && pwd` prints, so no subshell is needed.
+case "$0" in
+  /*/*) HOOK_DIR=${0%/*} ;;
+  *) HOOK_DIR="" ;;
+esac
+case "$HOOK_DIR" in
+  ''|*//*|*/./*|*/../*|*/.|*/..) HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+  *) [ -d "$HOOK_DIR" ] || HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+esac
 
 # _resolve_real_path (#1181): shared realpath -m helper. Sourced early so
 # path exemptions can canonicalize before /var vs /private/var compares.
@@ -82,8 +91,21 @@ _rmt_is_meta_exempt() {
   return 1
 }
 
-INPUT=$(cat)
-TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
+# KAN-178 L5: read stdin and the payload fields with builtins and one jq call
+# (_lib-hook-input.sh). The values are the ones the old per-field commands
+# gave. Without that file, read them as before, further down.
+_RMT_HAVE_FIELDS=0
+if [ -r "$HOOK_DIR/_lib-hook-input.sh" ] && . "$HOOK_DIR/_lib-hook-input.sh"; then
+  hook_read_stdin INPUT
+  hook_json_fields echo "$INPUT" \
+    TOOL_NAME '.tool_name // empty' \
+    FILE_PATH '.tool_input.file_path // .tool_input.path // empty' \
+    COMMAND '.tool_input.command // empty'
+  _RMT_HAVE_FIELDS=1
+else
+  INPUT=$(cat)
+  TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
+fi
 # NOTE: the harness-supplied `.cwd` is deliberately NOT read. Rounds 3-8 joined
 # relative write targets to it, validated as absolute-and-existing. Security
 # review found the fail-open in round 9: `.cwd` is fixed when the tool call is
@@ -103,7 +125,9 @@ TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
 # a gate by pattern-matching shell command text, which AgDR-0104 rules cannot be
 # made sound. Relative targets are resolved against the hook process's actual
 # cwd by the shared resolver; the payload `.cwd` remains advisory and unused.
-FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null)
+if [ "$_RMT_HAVE_FIELDS" -ne 1 ]; then
+  FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null)
+fi
 
 # Bash-tool path: if the command writes, collect ALL extractable targets so
 # every one can be checked against the migration-path matcher below — not
@@ -113,7 +137,9 @@ FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // 
 # See me2resh/apexyard#151 + _lib-detect-bash-write.sh for the detector.
 BASH_TARGETS=""
 if [ "$TOOL_NAME" = "Bash" ]; then
-  COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  if [ "$_RMT_HAVE_FIELDS" -ne 1 ]; then
+    COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  fi
   [ -z "$COMMAND" ] && exit 0
 
   if [ -f "$HOOK_DIR/_lib-detect-bash-write.sh" ]; then

@@ -1,0 +1,53 @@
+---
+id: AgDR-9002
+timestamp: 2026-11-27T19:30:00Z
+agent: platform-engineer
+model: claude-opus-5-5
+trigger: user-prompt
+status: executed
+category: patterns
+---
+
+# Cut process starts in the always-run hooks on Windows
+
+> In the context of KAN-178, facing Bash calls that spend 170 to 220 s in hooks on Git for Windows, I decided to remove process starts from the always-run hook paths with pre-checks and shell builtins, each proven against the KAN-178 base by a differential test, to achieve hook times inside the ticket's limits, accepting more code in the shared libraries and a later port onto upstream's files.
+
+## Context
+
+- On Git for Windows each process start costs about 0.4 s, and 0.7 s with an exec under load. Defender is on.
+- The phase 1 profile counted about 700 process starts in the Bash dispatcher for a plain `git status`. The largest parts were the write detector (run by three gates), the merge parser, and config-root lookups.
+- An Edit of a code file spent about 86 s in hooks. A drive-letter path was treated as relative, which added dirname and basename climbs.
+- The hooks are the security trust chain. A speed fix must not change any verdict, except the one the operator approved (L8b, below).
+- The operator chose plan (c) on KAN-178 (comment 13147). The upstream sync is KAN-212. The PowerShell tool gap is KAN-216. Quote-split merge and write gaps are KAN-213. Review-marker pruning is KAN-214. The Defender exclusion review is KAN-215.
+- This record uses the fork-local number 9002 (see AgDR-9001).
+
+## Options Considered
+
+| Option | Pros | Cons |
+|--------|------|------|
+| (a) Sync upstream first, then fix what is left | One code base to change. | Upstream's hook-cost commits save little on this path. The sync is large, and the hooks stay slow until it lands. |
+| (b) Bring in only upstream's hook-cost commits | Small. #1615 removes repeated config-root lookups. | Saves about 15 to 30 s of the 170 to 220 s. Other commits touch large files and leave fork-only copies. |
+| (c) Local fixes first, sync later | Targets the measured costs. Each fix is small and mostly in shared libraries. | The later sync must port the fixes onto upstream's larger files. |
+
+## Decision
+
+Chosen: **(c) local fixes first, with #1615 ported by hand**, because only the local fixes reach the measured costs, and a differential test can prove each one keeps its verdicts.
+
+The rules for every fix:
+
+- A pre-check returns "cannot act" only when a literal that every matching path needs is absent from the raw command. The scans see the raw text or a view that only blanks bytes, so a literal missing from the raw text is missing from every view. A backslash disables a word rule, because a scrub can blank an escaped byte.
+- A builtin replaces a process only where it gives the same value. Where that is not certain (a carriage return before a removed newline, a NUL byte, a payload longer than one read chunk, echo with `xpg_echo` on), the code runs the old command.
+- Each fix has a test that compares its answers with the files at the KAN-178 base commit (`e5e9fef2`), extracted with `git archive`. Mutation checks remove each pre-check literal in turn and expect an answer to change.
+
+## Consequences
+
+- New libraries: `_lib-gate-prefilter.sh` (pre-checks) and `_lib-hook-input.sh` (stdin and JSON fields). A hook that cannot read them behaves as before.
+- The Git for Windows build of bash also removes a carriage return before a removed newline in `$(...)`. `_lib-hook-input.sh` gives the value that the running bash gives, so the helpers match the old commands on Linux, macOS and Windows.
+- One known text difference stays: when a payload holds a NUL byte, bash's warning names a line in `_lib-hook-input.sh` instead of the hook's line. A Claude Code payload is JSON and holds no raw NUL.
+- L8b changes verdicts on purpose. Drive-letter paths (`C:\...`, `C:/...`) map to `/c/...` with the transform that `_portfolio_canonicalize` uses (#1018), so the `.md`, `docs/` and `.claude/` exemptions apply on Windows as on Linux. A code path outside the exemptions, a `..` escape and a symlink into the repo (#883) stay gated. L8b is its own commit with its own tests, and Hakim reviews it separately.
+- On Windows the equivalence tests stop at a time budget, so that each test stays under the 120 s cap of `bin/run-hook-tests.sh`. They print how many cases ran. On Linux and macOS CI every case runs.
+- Report the fixes upstream after the sync (KAN-212), as the ticket's acceptance criteria ask.
+
+## Artifacts
+
+- Jira KAN-178, branch `perf/KAN-178-windows-hook-speed`.
