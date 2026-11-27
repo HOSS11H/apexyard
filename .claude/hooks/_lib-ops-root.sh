@@ -80,21 +80,58 @@ _LIB_OPS_ROOT_SOURCED=1
 # Return the main worktree for a path inside a Git worktree. Return the input
 # path when Git cannot provide a shared directory.
 _ops_root_main_worktree() {
-  local path="${1:-}" common git_dir main
+  local path="${1:-}" common git_dir main both
   [ -n "$path" ] || return 1
-  common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || {
+
+  # KAN-178 L4: the top level of a main checkout holds its own git
+  # directory: a real .git directory (not a symlink) with HEAD, objects/ and
+  # refs/, and no commondir file (only a linked worktree's git directory has
+  # one). Git then reports that directory as both the git dir and the common
+  # dir, and the answer below is the path itself. Answer that case without
+  # starting git. Any GIT_* variable that redirects discovery takes the
+  # git path below.
+  # Git skips a .git directory whose HEAD is not valid and searches upward,
+  # so the fast path also requires a HEAD that git accepts: a symbolic ref
+  # or a full object id.
+  if [ -z "${GIT_DIR:-}" ] && [ -z "${GIT_COMMON_DIR:-}" ] && [ -z "${GIT_WORK_TREE:-}" ] \
+     && [ -d "$path/.git" ] && [ ! -L "$path/.git" ] \
+     && [ -f "$path/.git/HEAD" ] && [ -d "$path/.git/objects" ] && [ -d "$path/.git/refs" ] \
+     && [ ! -e "$path/.git/commondir" ]; then
+    local head=""
+    IFS= read -r head < "$path/.git/HEAD" 2>/dev/null || :
+    case "$head" in
+      'ref: refs/'?*)
+        printf '%s' "$path"
+        return 0
+        ;;
+      *[!0-9a-f]*|'') ;;
+      *)
+        if [ "${#head}" -eq 40 ] || [ "${#head}" -eq 64 ]; then
+          printf '%s' "$path"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+
+  # One git call prints both directories. A failure of either query returns
+  # the input path, as the two separate calls did.
+  both=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir --absolute-git-dir 2>/dev/null) || {
     printf '%s' "$path"
     return 0
   }
+  case "$both" in
+    *$'\n'*$'\n'*|'') printf '%s' "$path"; return 0 ;;
+    *$'\n'*) ;;
+    *) printf '%s' "$path"; return 0 ;;
+  esac
+  common="${both%%$'\n'*}"
+  git_dir="${both#*$'\n'}"
 
   # A normal subdirectory of the main checkout shares the same Git directory
   # as the common directory. Preserve that subdirectory. Only a linked
   # worktree has a distinct worktree Git directory that should normalize to
   # the main checkout.
-  git_dir=$(git -C "$path" rev-parse --absolute-git-dir 2>/dev/null) || {
-    printf '%s' "$path"
-    return 0
-  }
   if [ "$git_dir" = "$common" ]; then
     printf '%s' "$path"
     return 0
