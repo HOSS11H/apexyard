@@ -70,6 +70,9 @@ _CR=$(printf '\r')
 _CONFIG_CACHE=""
 _CONFIG_WARNED_NO_JQ=""
 _CONFIG_ROOT_CACHE=""
+# Ported from upstream me2resh/apexyard#1615 (KAN-178): 1 when the root
+# lookup ran and found nothing, so an empty result is cached too.
+_CONFIG_ROOT_CACHE_SET=""
 
 # _config_repo_root: resolve the directory that holds .claude/project-config.*.
 #
@@ -91,7 +94,7 @@ _CONFIG_ROOT_CACHE=""
 # Result is cached per-process — the walk is cheap but called by every
 # config_get invocation, so caching matches the _CONFIG_CACHE pattern.
 _config_repo_root() {
-  if [ -n "$_CONFIG_ROOT_CACHE" ]; then
+  if [ -n "$_CONFIG_ROOT_CACHE" ] || [ "${_CONFIG_ROOT_CACHE_SET:-}" = 1 ]; then
     echo "$_CONFIG_ROOT_CACHE"
     return 0
   fi
@@ -195,6 +198,49 @@ _config_overrides_file() {
   [ -n "$root" ] && echo "$root/.claude/project-config.json"
 }
 
+# KAN-178 L3: the same values as $(_config_repo_root), $(_config_defaults_file)
+# and $(_config_overrides_file), stored in the named variable. When the root
+# is cached in this shell, no subshell starts. Bash only (printf -v), so only
+# bash callers such as _lib-resolution-cache.sh use them.
+_config_root_to() {
+  if [ -n "$_CONFIG_ROOT_CACHE" ] || [ "${_CONFIG_ROOT_CACHE_SET:-}" = 1 ]; then
+    printf -v "$1" '%s' "$_CONFIG_ROOT_CACHE"
+  else
+    printf -v "$1" '%s' "$(_config_repo_root)"
+  fi
+}
+
+_config_defaults_file_to() {
+  local __cdf_root
+  _config_root_to __cdf_root
+  if [ -n "$__cdf_root" ]; then
+    printf -v "$1" '%s' "$__cdf_root/.claude/project-config.defaults.json"
+  else
+    printf -v "$1" '%s' ""
+  fi
+}
+
+_config_overrides_file_to() {
+  local __cof_root
+  _config_root_to __cof_root
+  if [ -n "$__cof_root" ]; then
+    printf -v "$1" '%s' "$__cof_root/.claude/project-config.json"
+  else
+    printf -v "$1" '%s' ""
+  fi
+}
+
+# config_prime_root: resolve the config root once in the CALLING shell, so
+# later config_get and portfolio_* calls, which run in $(...), reuse it
+# instead of each walking again. Call it only from a shell that does not
+# change directory afterwards: the root depends on the working directory.
+config_prime_root() {
+  if [ -z "$_CONFIG_ROOT_CACHE" ] && [ "${_CONFIG_ROOT_CACHE_SET:-}" != 1 ]; then
+    _CONFIG_ROOT_CACHE=$(_config_repo_root)
+    _CONFIG_ROOT_CACHE_SET=1
+  fi
+}
+
 # ------------------------------------------------------------------------------
 # _config_warn_dropped_defaults <defaults_file> <overrides_file>
 #   Advisory-only WARN, to stderr, when the override JSON sets an array key
@@ -284,6 +330,15 @@ _config_load() {
   fi
 
   local defaults overrides
+  # Ported from upstream me2resh/apexyard#1615 (KAN-178): keep one root
+  # lookup for this load, including its cache fingerprint. A local cache
+  # cannot outlive this load or follow a caller into another directory. The
+  # functions this load calls must not change directory.
+  local _CONFIG_ROOT_CACHE="$_CONFIG_ROOT_CACHE" _CONFIG_ROOT_CACHE_SET="${_CONFIG_ROOT_CACHE_SET:-}"
+  if [ -z "$_CONFIG_ROOT_CACHE" ] && [ "$_CONFIG_ROOT_CACHE_SET" != 1 ]; then
+    _CONFIG_ROOT_CACHE=$(_config_repo_root)
+  fi
+  _CONFIG_ROOT_CACHE_SET=1
   defaults=$(_config_defaults_file)
   overrides=$(_config_overrides_file)
 

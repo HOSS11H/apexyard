@@ -35,25 +35,7 @@ if [ -z "$COMMAND" ]; then
   exit 0
 fi
 
-# Discover ops root (mirror of clear-bootstrap-marker.sh / require-active-ticket.sh).
 HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-OPS_ROOT=""
-if [ -f "$HOOK_DIR/_lib-ops-root.sh" ]; then
-  # shellcheck source=/dev/null
-  . "$HOOK_DIR/_lib-ops-root.sh"
-  OPS_ROOT=$(resolve_ops_root "${REPO_ROOT:-$PWD}")
-else
-  cur="${REPO_ROOT:-$PWD}"
-  while [ -n "$cur" ] && [ "$cur" != "/" ]; do
-    if [ -f "$cur/.apexyard-fork" ]; then OPS_ROOT="$cur"; break; fi
-    if [ -f "$cur/onboarding.yaml" ] && [ -f "$cur/apexyard.projects.yaml" ]; then
-      OPS_ROOT="$cur"; break
-    fi
-    parent=$(dirname "$cur"); [ "$parent" = "$cur" ] && break; cur="$parent"
-  done
-fi
-MARKER_HOME="${OPS_ROOT:-${REPO_ROOT:-.}}"
 
 # Read the configured matcher list. Patterns are substrings; if no patterns
 # are configured (no defaults file, jq missing), the hook is a no-op.
@@ -120,6 +102,28 @@ case "$MATCHED" in
     fi
     ;;
 esac
+
+# Discover ops root (mirror of clear-bootstrap-marker.sh / require-active-ticket.sh).
+# KAN-178 L3: this runs only after a pattern matched. Nothing above reads
+# REPO_ROOT, OPS_ROOT or MARKER_HOME, so a command that matches no pattern
+# no longer pays for the git and ops-root lookups.
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
+OPS_ROOT=""
+if [ -f "$HOOK_DIR/_lib-ops-root.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$HOOK_DIR/_lib-ops-root.sh"
+  OPS_ROOT=$(resolve_ops_root "${REPO_ROOT:-$PWD}")
+else
+  cur="${REPO_ROOT:-$PWD}"
+  while [ -n "$cur" ] && [ "$cur" != "/" ]; do
+    if [ -f "$cur/.apexyard-fork" ]; then OPS_ROOT="$cur"; break; fi
+    if [ -f "$cur/onboarding.yaml" ] && [ -f "$cur/apexyard.projects.yaml" ]; then
+      OPS_ROOT="$cur"; break
+    fi
+    parent=$(dirname "$cur"); [ "$parent" = "$cur" ] && break; cur="$parent"
+  done
+fi
+MARKER_HOME="${OPS_ROOT:-${REPO_ROOT:-.}}"
 
 # Bootstrap-skill exemption — same shape as require-active-ticket.sh.
 BOOTSTRAP_MARKER="$MARKER_HOME/.claude/session/active-bootstrap"
