@@ -146,15 +146,24 @@ want_rc() {
   esac
 }
 
-# A sandbox path has up to three spellings: the mktemp one (/tmp/...), the
-# physical one from pwd -P (/c/Users/.../Temp/... on Git for Windows), and
-# git's (C:/Users/...). Replace each with <SB>.
+# A sandbox path has up to four spellings: the mktemp one (/tmp/...), the
+# physical one from pwd -P, git's (C:/Users/... on Git for Windows), and
+# git's with the drive mapped the way _portfolio_canonicalize maps it
+# (/c/Users/...). Replace each with <SB>.
 SB_OLD_GIT=$(git -C "$SB_OLD" rev-parse --show-toplevel 2>/dev/null)
 SB_NEW_GIT=$(git -C "$SB_NEW" rev-parse --show-toplevel 2>/dev/null)
 SB_OLD_PHYS=$(cd "$SB_OLD" && pwd -P)
 SB_NEW_PHYS=$(cd "$SB_NEW" && pwd -P)
-normalize() { # FILE SB SB_GIT SB_PHYS: write FILE.n with each spelling of SB as <SB>
-  sed -e "s|${4:-$2}|<SB>|g" -e "s|$2|<SB>|g" -e "s|${3:-$2}|<SB>|g" "$1" > "$1.n"
+drive_form() { # PATH: C:/x -> /c/x; any other path unchanged
+  case "$1" in
+    [A-Za-z]:/*) printf '/%s/%s' "$(printf '%s' "${1%%:*}" | tr '[:upper:]' '[:lower:]')" "${1#?:/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+SB_OLD_DRV=$(drive_form "$SB_OLD_GIT")
+SB_NEW_DRV=$(drive_form "$SB_NEW_GIT")
+normalize() { # FILE SB SB_GIT SB_PHYS SB_DRV: write FILE.n with each spelling of SB as <SB>
+  sed -e "s|${5:-$2}|<SB>|g" -e "s|${4:-$2}|<SB>|g" -e "s|$2|<SB>|g" -e "s|${3:-$2}|<SB>|g" "$1" > "$1.n"
 }
 
 PER_CASE=1
@@ -184,8 +193,8 @@ for entry in "${CASES[@]}"; do
       ;;
   esac
   for k in out err rc; do
-    normalize "$WORK/old.$label.$k" "$SB_OLD" "$SB_OLD_GIT" "$SB_OLD_PHYS"
-    normalize "$WORK/new.$label.$k" "$SB_NEW" "$SB_NEW_GIT" "$SB_NEW_PHYS"
+    normalize "$WORK/old.$label.$k" "$SB_OLD" "$SB_OLD_GIT" "$SB_OLD_PHYS" "$SB_OLD_DRV"
+    normalize "$WORK/new.$label.$k" "$SB_NEW" "$SB_NEW_GIT" "$SB_NEW_PHYS" "$SB_NEW_DRV"
     if ! cmp -s "$WORK/old.$label.$k.n" "$WORK/new.$label.$k.n"; then
       bad=$((bad + 1))
       echo "MISMATCH [$label.$k] (< base, > current)" >&2
