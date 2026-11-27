@@ -675,8 +675,28 @@ _scrub_merge_command() {
 #   - `glab mr merge ...`                                     (#764, GitLab)
 #   - `glab api ... merge_requests/<N>/merge ...`             (#767, GitLab raw-API)
 #   - `tracker_pr_merge <owner/repo> <pr> ...`                (#759, wrapper)
+# KAN-178 L2: every merge pattern in is_merge_command_raw needs the word
+# `merge` in the text it scans. The merge scrub only blanks bytes, the argv
+# flatten turns newlines into spaces, and only the continuation join removes
+# bytes: a backslash and a newline. So a raw command with no `merge` and no
+# backslash cannot match, and the answer needs no process. The array is
+# assigned on every source, so the environment cannot preset it.
+_MERGE_PRECHECK_ANYWHERE=('merge' '\')
+
+# _merge_literal_absent TEXT: 0 when no pre-check literal is in TEXT.
+_merge_literal_absent() {
+  local x
+  for x in "${_MERGE_PRECHECK_ANYWHERE[@]}"; do
+    case "$1" in
+      *"$x"*) return 1 ;;
+    esac
+  done
+  return 0
+}
+
 is_merge_command() {
   local cmd="$1"
+  _merge_literal_absent "$cmd" && return 1
   # Gates require this function. Standalone consumers still retain the raw
   # detector if a damaged library omits it or the scrub operation fails.
   if declare -F _scrub_merge_command >/dev/null 2>&1; then
@@ -869,9 +889,16 @@ _has_opaque_merge_wrapper() {
 # A backslash at the end of a comment line does not continue that comment,
 # so the original scan must remain available for every detector.
 is_merge_command_raw() {
-  local cmd joined
+  local cmd joined scanned=0
+  _merge_literal_absent "$1" && return 1
   joined=$(_join_shell_continuations "$1")
   for cmd in "$1" "$joined"; do
+    # KAN-178 L2: the scan is a pure function of its text. When the join
+    # changed nothing, the second pass would repeat the first.
+    if [ "$scanned" -eq 1 ] && [ "$cmd" = "$1" ]; then
+      continue
+    fi
+    scanned=1
     if echo "$cmd" | grep -qE '\bgh\s+pr\s+merge\b'; then
       return 0
     fi
