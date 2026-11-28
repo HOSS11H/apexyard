@@ -80,7 +80,7 @@ count() {
 }
 
 bash_payload() { jq -nc --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}'; }
-edit_payload() { jq -nc --arg f "$1" '{tool_name:"Edit",tool_input:{file_path:$f,old_string:"x",new_string:"y"}}'; }
+edit_payload() { MSYS_NO_PATHCONV=1 jq -nc --arg f "$1" '{tool_name:"Edit",tool_input:{file_path:$f,old_string:"x",new_string:"y"}}'; }
 
 bad=0
 # scenario LABEL HOOK PAYLOAD_KIND ARG WANT_RC BUDGET
@@ -109,14 +109,14 @@ scenario() {
   done
 }
 
-# Budgets: the count measured on Git for Windows after the KAN-178 change,
-# plus a margin for other platforms. The base counts were 203, 200, 229, 37
-# and 83 programs (KAN178_COUNT_BASE=1, 2026-11-27).
-scenario "bash git status" dispatch-bash.sh bash 'git status' 0 "${KAN178_BUDGET_GIT_STATUS:-50}"
-scenario "bash ls" dispatch-bash.sh bash 'ls -la src' 0 "${KAN178_BUDGET_LS:-50}"
-scenario "edit code: active ticket" require-active-ticket.sh edit 'src/app.ts' 2 "${KAN178_BUDGET_EDIT_CODE:-210}"
-scenario "edit .claude: active ticket" require-active-ticket.sh edit '.claude/notes.md' 0 "${KAN178_BUDGET_EDIT_META:-40}"
-scenario "edit code: migration" require-migration-ticket.sh edit 'src/app.ts' 0 "${KAN178_BUDGET_MIGRATION:-55}"
+# Budgets: the count measured on Git for Windows after L8b (17, 17, 87, 6 and
+# 4 programs), plus a margin for other platforms. The base counts were 203,
+# 200, 229, 37 and 83 programs (KAN178_COUNT_BASE=1, 2026-11-27).
+scenario "bash git status" dispatch-bash.sh bash 'git status' 0 "${KAN178_BUDGET_GIT_STATUS:-30}"
+scenario "bash ls" dispatch-bash.sh bash 'ls -la src' 0 "${KAN178_BUDGET_LS:-30}"
+scenario "edit code: active ticket" require-active-ticket.sh edit 'src/app.ts' 2 "${KAN178_BUDGET_EDIT_CODE:-110}"
+scenario "edit .claude: active ticket" require-active-ticket.sh edit '.claude/notes.md' 0 "${KAN178_BUDGET_EDIT_META:-12}"
+scenario "edit code: migration" require-migration-ticket.sh edit 'src/app.ts' 0 "${KAN178_BUDGET_MIGRATION:-10}"
 
 if [ "$bad" -ne 0 ]; then
   echo "FAIL: $bad process-count check(s) failed" >&2

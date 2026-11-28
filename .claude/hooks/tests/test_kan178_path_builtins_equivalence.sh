@@ -112,7 +112,7 @@ run_gate() { # SB STATE REL SIDE
   if [ "$3" = OUTSIDE ]; then target="$WORK/outside-$4/notes.txt"; else target="$1/$3"; fi
   (
     cd "$1" || exit 99
-    jq -nc --arg f "$target" '{tool_name:"Edit",tool_input:{file_path:$f,old_string:"x",new_string:"y"}}' \
+    MSYS_NO_PATHCONV=1 jq -nc --arg f "$target" '{tool_name:"Edit",tool_input:{file_path:$f,old_string:"x",new_string:"y"}}' \
       | "$1/.claude/hooks/require-active-ticket.sh" > "$WORK/$4.out" 2> "$WORK/$4.err"
   )
   printf '%s\n' "$?" > "$WORK/$4.rc"

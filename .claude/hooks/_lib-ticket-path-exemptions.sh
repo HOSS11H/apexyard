@@ -66,6 +66,15 @@ _ticket_path_canonicalize_raw() {
   local p="$1" joined="" dir=""
   [ -n "$p" ] || return 0
 
+  # KAN-178 L8b (as upstream me2resh/apexyard#1740): Claude Code sends Edit
+  # and Write paths as C:\... on Windows. That form is absolute, but the /*
+  # test below does not see it, so the old code joined it onto $PWD and
+  # .claude/ and docs/ never matched. _windows_path_to_posix_to lives in
+  # _lib-path-resolve.sh, which both gates source first.
+  if declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
+    _windows_path_to_posix_to p "$p"
+  fi
+
   case "$p" in
     /*) joined="$p" ;;
     *) joined="${PWD%/}/$p" ;;

@@ -324,6 +324,20 @@ _ratc_evaluate_target() {
     return 0
   fi
 
+  # KAN-178 L8b (as upstream me2resh/apexyard#1740, operator decision on
+  # KAN-178): a drive-letter path is absolute. The slash tests below do not
+  # see a leading slash in C:\..., so the old code joined that path onto
+  # $PWD. Map it to /c/... first, with the transform of
+  # _portfolio_canonicalize (#1018).
+  local _ratc_from_drive=0 _ratc_mapped=""
+  if [ -n "$FILE_PATH" ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
+    _windows_path_to_posix_to _ratc_mapped "$FILE_PATH"
+    if [ "$_ratc_mapped" != "$FILE_PATH" ]; then
+      FILE_PATH="$_ratc_mapped"
+      _ratc_from_drive=1
+    fi
+  fi
+
   # Normalise to repo-relative path when possible.
   #
   # BUG #744 FIX: derive REPO_ROOT from the FILE_PATH's directory, NOT the
@@ -391,6 +405,17 @@ _ratc_evaluate_target() {
   # Fallback: FILE_PATH empty (Bash command, no extractable target).
   if [ -z "$REPO_ROOT" ]; then
     REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
+  fi
+
+  # KAN-178 L8b: git prints the repo root as C:/... on Windows. A
+  # drive-letter FILE_PATH is /c/... now, so put the root in the same form.
+  # Otherwise the ops root, the workspace dir and the marker tiers, which
+  # all start from this root, are spelled differently from the target, and
+  # a path under a Git Bash mount such as /tmp resolves to two different
+  # spellings (/tmp/... and /c/.../Temp/...). Only a drive-letter target
+  # gets this, so a POSIX target keeps its old answer.
+  if [ "$_ratc_from_drive" = 1 ] && [ -n "$REPO_ROOT" ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
+    _windows_path_to_posix_to REPO_ROOT "$REPO_ROOT"
   fi
 
   # NOTE: the narrow "Bash absolute path outside REPO_ROOT" exemption that
@@ -561,6 +586,7 @@ _ratc_evaluate_target() {
       local _og_in_ws_res=0
       local _og_in_git=0
       local _og_real_ops="" _og_real_ws="" _og_probe _og_up _og_git_root=""
+      local _og_drive="" _og_drive_seen=1
 
       # Canonicalize the boundary anchors ONCE — used as the comparison
       # basis for both the raw-target check and the resolved-target check.
@@ -627,7 +653,25 @@ _ratc_evaluate_target() {
         _og_in_git=1
       fi
 
-      if [ "$_og_has_symlink" = 0 ] \
+      # KAN-178 L8b (as upstream me2resh/apexyard#1740): Git Bash mounts C:
+      # at /c. If that drive root is not on this machine, the path was not
+      # shown to sit outside a repository, so do not exempt it. On Windows
+      # the drive root exists, so a real outside file still can be exempt.
+      # Unlike upstream, only a path that came in with a drive letter gets
+      # this check, so a POSIX path keeps its old answer.
+      if [ "$_ratc_from_drive" = 1 ]; then
+        case "$_og_abs_target" in
+          /[a-z]/*)
+            _og_drive="${_og_abs_target#/}"
+            _og_drive="${_og_drive%%/*}"
+            _og_drive="/${_og_drive}"
+            [ -d "$_og_drive" ] || _og_drive_seen=0
+            ;;
+        esac
+      fi
+
+      if [ "$_og_drive_seen" = 1 ] \
+         && [ "$_og_has_symlink" = 0 ] \
          && [ "$_og_in_ops_raw" = 0 ] && [ "$_og_in_ws_raw" = 0 ] \
          && [ "$_og_in_ops_res" = 0 ] && [ "$_og_in_ws_res" = 0 ] \
          && [ "$_og_in_git" = 0 ]; then

@@ -93,7 +93,7 @@ run_side() { # SB STATE KIND ARG SIDE
   set_state "$1" "$2"
   case "$3" in
     bash) payload=$(jq -nc --arg c "$4" '{tool_name:"Bash",tool_input:{command:$c}}') ;;
-    edit) payload=$(jq -nc --arg f "$1/$4" '{tool_name:"Edit",tool_input:{file_path:$f,old_string:"a",new_string:"b"}}') ;;
+    edit) payload=$(MSYS_NO_PATHCONV=1 jq -nc --arg f "$1/$4" '{tool_name:"Edit",tool_input:{file_path:$f,old_string:"a",new_string:"b"}}') ;;
   esac
   (
     cd "$1" || exit 99

@@ -97,6 +97,60 @@ _path_basename_to() {
   printf -v "$1" '%s' "$__pbn_s"
 }
 
+# _windows_path_to_posix PATH and _windows_path_to_posix_to VAR PATH
+# (KAN-178 L8b, AgDR-9002). Map a Windows drive-letter path to the Git Bash
+# form: C:/Users/a b/repo and C:\Users\a b\repo both become /c/Users/a b/repo.
+# A POSIX path is unchanged. A drive-relative path such as C:foo is
+# unchanged: it is not absolute. It is the string transform of
+# _portfolio_canonicalize (me2resh/apexyard#1018), the same one upstream
+# me2resh/apexyard#1740 adds here. It does not touch the filesystem.
+#
+# Claude Code sends Edit and Write paths as C:\... on Windows. Without this
+# map the gates take that absolute path as relative, join it onto $PWD, and
+# the .claude/, docs/ and *.md exemptions never match.
+#
+# The _to form starts no process for an ASCII drive letter and a path that
+# does not end in a newline or carriage return. Any other path runs the
+# same tr commands as _portfolio_canonicalize.
+_windows_path_to_posix_to() {
+  local __wpp_p="$2" __wpp_drive __wpp_rest
+  case "$__wpp_p" in
+    [A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    *) printf -v "$1" '%s' "$__wpp_p"; return 0 ;;
+  esac
+  __wpp_drive=${__wpp_p%%:*}
+  __wpp_rest=${__wpp_p#*:}
+  case "$__wpp_drive" in
+    A) __wpp_drive=a ;; B) __wpp_drive=b ;; C) __wpp_drive=c ;; D) __wpp_drive=d ;;
+    E) __wpp_drive=e ;; F) __wpp_drive=f ;; G) __wpp_drive=g ;; H) __wpp_drive=h ;;
+    I) __wpp_drive=i ;; J) __wpp_drive=j ;; K) __wpp_drive=k ;; L) __wpp_drive=l ;;
+    M) __wpp_drive=m ;; N) __wpp_drive=n ;; O) __wpp_drive=o ;; P) __wpp_drive=p ;;
+    Q) __wpp_drive=q ;; R) __wpp_drive=r ;; S) __wpp_drive=s ;; T) __wpp_drive=t ;;
+    U) __wpp_drive=u ;; V) __wpp_drive=v ;; W) __wpp_drive=w ;; X) __wpp_drive=x ;;
+    Y) __wpp_drive=y ;; Z) __wpp_drive=z ;;
+    [abcdefghijklmnopqrstuvwxyz]) ;;
+    *) __wpp_drive="$(printf '%s' "$__wpp_drive" | tr '[:upper:]' '[:lower:]')" ;;
+  esac
+  case "$__wpp_rest" in
+    *$'\n'|*$'\r')
+      # The command substitution around tr removes trailing newlines (and,
+      # on Git for Windows, a carriage return before one). Keep that.
+      __wpp_rest="$(printf '%s' "$__wpp_rest" | tr '\\' '/')"
+      ;;
+    *)
+      local LC_ALL=C
+      __wpp_rest=${__wpp_rest//\\//}
+      ;;
+  esac
+  printf -v "$1" '/%s%s' "$__wpp_drive" "$__wpp_rest"
+}
+
+_windows_path_to_posix() {
+  local __wpp_out=""
+  [ -n "$1" ] || return 0
+  _windows_path_to_posix_to __wpp_out "$1"
+  printf '%s' "$__wpp_out"
+}
 # Resolve directory links in PATH without depending on GNU coreutils.
 # Walk up to the nearest existing ancestor, physically resolve its directory
 # (`pwd -P` follows links), then append the remaining tail literally.
