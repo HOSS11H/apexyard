@@ -162,20 +162,39 @@ ln -s "$ops/missing.txt" "$TMP/export/ops-dangling-link"
 ln -s "$ops/workspace/demo/missing.txt" "$TMP/export/workspace-dangling-link"
 mkdir "$TMP/export/fixtures"
 ln -s "$TMP/export/fixtures" "$TMP/export/fixture-dir-link"
-run_case 'MUST-BLOCK export existing ops file link via Bash redirect' 2 "$ops" \
+
+# A MUST-BLOCK case below means something only when ln -s made a real link.
+# Git Bash on Windows without native symlinks copies an existing target and
+# fails on a missing one, so the fixture is a plain file outside every repo
+# and the gate rightly exempts it. Such a case prints SKIP and asserts
+# nothing; bin/run-hook-tests.sh reports a SKIP line, so the skip is never
+# counted as a pass (KAN-178). On Linux and macOS the links exist and the
+# cases run.
+SKIP=0
+link_case() { # LINK LABEL EXPECTED CWD INPUT
+  local link="$1"
+  shift
+  if [ -L "$link" ]; then
+    run_case "$@"
+  else
+    printf 'SKIP [%s]: host cannot create symlinks, case runs on Linux CI\n' "$1"
+    SKIP=$((SKIP + 1))
+  fi
+}
+link_case "$TMP/export/ops-file-link" 'MUST-BLOCK export existing ops file link via Bash redirect' 2 "$ops" \
   "$(bash_input "echo fixture > $TMP/export/ops-file-link")"
-run_case 'MUST-BLOCK export existing ops file link via Edit' 2 "$ops" \
+link_case "$TMP/export/ops-file-link" 'MUST-BLOCK export existing ops file link via Edit' 2 "$ops" \
   "$(edit_input "$TMP/export/ops-file-link")"
-run_case 'MUST-BLOCK export existing ops file link via Write' 2 "$ops" \
+link_case "$TMP/export/ops-file-link" 'MUST-BLOCK export existing ops file link via Write' 2 "$ops" \
   "$(write_input "$TMP/export/ops-file-link")"
-run_case 'MUST-BLOCK export dangling ops file link' 2 "$ops" \
+link_case "$TMP/export/ops-dangling-link" 'MUST-BLOCK export dangling ops file link' 2 "$ops" \
   "$(edit_input "$TMP/export/ops-dangling-link")"
-run_case 'MUST-BLOCK export dangling workspace file link' 2 "$ops" \
+link_case "$TMP/export/workspace-dangling-link" 'MUST-BLOCK export dangling workspace file link' 2 "$ops" \
   "$(write_input "$TMP/export/workspace-dangling-link")"
-run_case 'MUST-BLOCK export dangling workspace link through temp prefix' 2 "$ops" \
+link_case "$TMP/export/workspace-dangling-link" 'MUST-BLOCK export dangling workspace link through temp prefix' 2 "$ops" \
   "$(write_input "$TMP_RAW/export/workspace-dangling-link")"
-run_case 'MUST-BLOCK export local directory link' 2 "$ops" \
+link_case "$TMP/export/fixture-dir-link" 'MUST-BLOCK export local directory link' 2 "$ops" \
   "$(edit_input "$TMP/export/fixture-dir-link/source.txt")"
 
-printf 'PASS=%s FAIL=%s\n' "$PASS" "$FAIL"
+printf 'PASS=%s FAIL=%s SKIP=%s\n' "$PASS" "$FAIL" "$SKIP"
 [ "$FAIL" -eq 0 ]
