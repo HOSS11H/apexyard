@@ -44,7 +44,13 @@ The rules for every fix:
 - New libraries: `_lib-gate-prefilter.sh` (pre-checks) and `_lib-hook-input.sh` (stdin and JSON fields). A hook that cannot read them behaves as before.
 - The Git for Windows build of bash also removes a carriage return before a removed newline in `$(...)`. `_lib-hook-input.sh` gives the value that the running bash gives, so the helpers match the old commands on Linux, macOS and Windows.
 - One known text difference stays: when a payload holds a NUL byte, bash's warning names a line in `_lib-hook-input.sh` instead of the hook's line. A Claude Code payload is JSON and holds no raw NUL.
+- The dispatcher skips an always-run gate only when `gate_may_act` shows it would exit 0 with no output (L6). The ticket-create gate always runs, because its patterns come from config. The reviewer gate is skipped only when no review lock is armed.
+- `dirname`, `basename` and ASCII case folding run as parameter expansion only for input whose answer does not depend on the platform (L8c, L9). Anything else, and any locale outside C, POSIX and English, runs the old command. A Turkic locale folds `I` differently.
+- Self-location without a subshell (L5b) applies only to a plain absolute path to a searchable directory, outside physical mode (`set -P`).
 - L8b changes verdicts on purpose. Drive-letter paths (`C:\...`, `C:/...`) map to `/c/...` with the transform that `_portfolio_canonicalize` uses (#1018), so the `.md`, `docs/` and `.claude/` exemptions apply on Windows as on Linux. A code path outside the exemptions, a `..` escape and a symlink into the repo (#883) stay gated. L8b is its own commit with its own tests, and Hakim reviews it separately.
+- L8b keeps upstream #1740's rule that a mapped path whose drive root does not exist cannot get the out-of-repository exemption, but applies it only to paths that came in with a drive letter. Upstream applies it to every `/x/...` path, which would also change verdicts for POSIX paths.
+- Git for Windows rewrites a `/tmp/...` argument to a native program such as `jq.exe` into `C:/...`. Tests that build payloads with `jq --arg` set `MSYS_NO_PATHCONV=1`, so they test the POSIX paths they name.
+- The `jq.exe` from winget writes CRLF line endings, also inside multi-line values. The merge gates then do not find the end of a heredoc and block a heredoc command on Windows. That false block predates KAN-178 and is not fixed here.
 - On Windows the equivalence tests stop at a time budget, so that each test stays under the 120 s cap of `bin/run-hook-tests.sh`. They print how many cases ran. On Linux and macOS CI every case runs.
 - Report the fixes upstream after the sync (KAN-212), as the ticket's acceptance criteria ask.
 
