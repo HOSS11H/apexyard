@@ -320,9 +320,12 @@ case "$0" in
   *) HOOK_DIR="" ;;
 esac
 case "$HOOK_DIR" in
-  ''|*//*|*/./*|*/../*|*/.|*/..) HOOK_DIR="" ;;
-  *) [ -d "$HOOK_DIR" ] || HOOK_DIR="" ;;
+  ''|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) HOOK_DIR="" ;;
+  *) [ -d "$HOOK_DIR" ] && [ -x "$HOOK_DIR" ] || HOOK_DIR="" ;;
 esac
+# KAN-178 L5b: in physical mode (set -P) pwd resolves links, so the old
+# command below runs instead.
+case "$-" in *P*) HOOK_DIR="" ;; esac
 
 # KAN-178 L5: read stdin and the payload fields with builtins and one jq call
 # (_lib-hook-input.sh). The values are the ones the old per-field commands

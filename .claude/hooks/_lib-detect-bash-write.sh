@@ -1,7 +1,21 @@
 #!/bin/bash
 # _lib-detect-bash-write.sh — detect whether a Bash command writes to a file.
 
-_bdw_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# KAN-178 L5b: for a plain absolute path, ${BASH_SOURCE[0]%/*} is the
+# directory that `cd "$(dirname ...)" && pwd` prints, so no subshell or
+# dirname runs. Any other path, and physical mode (set -P), takes the old
+# command.
+_bdw_src="${BASH_SOURCE[0]}"
+case "$_bdw_src" in
+  */|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) _bdw_lib_dir="" ;;
+  /*/*) _bdw_lib_dir=${_bdw_src%/*} ;;
+  *) _bdw_lib_dir="" ;;
+esac
+case "$-" in *P*) _bdw_lib_dir="" ;; esac
+if [ -z "$_bdw_lib_dir" ] || [ ! -d "$_bdw_lib_dir" ] || [ ! -x "$_bdw_lib_dir" ]; then
+  _bdw_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+fi
+unset _bdw_src
 if [ -r "$_bdw_lib_dir/_lib-command-scrub.sh" ]; then
   # shellcheck source=/dev/null
   . "$_bdw_lib_dir/_lib-command-scrub.sh"

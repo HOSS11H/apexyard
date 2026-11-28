@@ -27,9 +27,12 @@ case "${BASH_SOURCE[0]}" in
   /*/*) HOOK_DIR=${BASH_SOURCE[0]%/*} ;;
   *) HOOK_DIR="" ;;
 esac
+# KAN-178 L5b: in physical mode (set -P) pwd resolves links, and cd fails on
+# a directory that is not searchable. Both take the old command.
+case "$-" in *P*) HOOK_DIR="" ;; esac
 case "$HOOK_DIR" in
-  ''|*//*|*/./*|*/../*|*/.|*/..) HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) ;;
-  *) [ -d "$HOOK_DIR" ] || HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) ;;
+  ''|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) ;;
+  *) [ -d "$HOOK_DIR" ] && [ -x "$HOOK_DIR" ] || HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) ;;
 esac
 
 # KAN-178 L5: read stdin and the command with builtins and one jq call

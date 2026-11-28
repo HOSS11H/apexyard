@@ -310,8 +310,19 @@ resolve_anchored_lib_dir() {
   local raw="${1:-}"
   [ -n "$raw" ] || return 1
 
-  local dir
-  dir="$(cd "$(dirname "$raw")" 2>/dev/null && pwd)" || return 1
+  local dir=""
+  # KAN-178 L5b: for a plain absolute path, ${raw%/*} is the directory that
+  # the command below prints, so no subshell or dirname runs. Any other
+  # path, and physical mode (set -P), runs the command.
+  case "$raw" in
+    */|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) dir="" ;;
+    /*/*) dir=${raw%/*} ;;
+    *) dir="" ;;
+  esac
+  case "$-" in *P*) dir="" ;; esac
+  if [ -z "$dir" ] || [ ! -d "$dir" ] || [ ! -x "$dir" ]; then
+    dir="$(cd "$(dirname "$raw")" 2>/dev/null && pwd)" || return 1
+  fi
   [ -n "$dir" ] || return 1
 
   printf '%s' "$dir"

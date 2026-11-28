@@ -74,9 +74,12 @@ case "$0" in
   /*/*) _RATC_HOOK_DIR=${0%/*} ;;
   *) _RATC_HOOK_DIR="" ;;
 esac
+# KAN-178 L5b: in physical mode (set -P) pwd resolves links, and cd fails on
+# a directory that is not searchable. Both take the old command.
+case "$-" in *P*) _RATC_HOOK_DIR="" ;; esac
 case "$_RATC_HOOK_DIR" in
-  ''|*//*|*/./*|*/../*|*/.|*/..) _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
-  *) [ -d "$_RATC_HOOK_DIR" ] || _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+  ''|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+  *) [ -d "$_RATC_HOOK_DIR" ] && [ -x "$_RATC_HOOK_DIR" ] || _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
 esac
 
 # Stale-hook notice (#1449). Advisory: appended to the refusal below when

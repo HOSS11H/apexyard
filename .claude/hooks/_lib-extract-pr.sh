@@ -121,7 +121,19 @@ if ! command -v tracker_review_kind >/dev/null 2>&1; then
   # still makes `dirname` resolve to ".", i.e. the CALLER's cwd rather than
   # this lib's real directory, which usually (harmlessly) misses the `-f`
   # check below. The git-rev-parse fallback is the actual portability fix.
-  _lib_extract_pr_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" 2>/dev/null && pwd 2>/dev/null)"
+  # KAN-178 L5b: for a plain absolute path, ${path%/*} is the directory the
+  # command prints. Any other path, and physical mode (set -P), runs it.
+  _lib_extract_pr_src="${BASH_SOURCE[0]:-}"
+  case "$_lib_extract_pr_src" in
+    */|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) _lib_extract_pr_dir="" ;;
+    /*/*) _lib_extract_pr_dir=${_lib_extract_pr_src%/*} ;;
+    *) _lib_extract_pr_dir="" ;;
+  esac
+  case "$-" in *P*) _lib_extract_pr_dir="" ;; esac
+  if [ -z "$_lib_extract_pr_dir" ] || [ ! -d "$_lib_extract_pr_dir" ] || [ ! -x "$_lib_extract_pr_dir" ]; then
+    _lib_extract_pr_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" 2>/dev/null && pwd 2>/dev/null)"
+  fi
+  unset _lib_extract_pr_src
   # me2resh/apexyard#1062: under a non-bash shell BASH_SOURCE is empty, so the resolution above
   # degrades to the CALLER's cwd (dirname "" -> "."). Discard a cwd-derived path so the anchored
   # git-root check below must validate it; a genuine BASH_SOURCE path is where this file lives and

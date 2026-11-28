@@ -42,7 +42,17 @@ if ! command -v _resolution_cache_current_fingerprint >/dev/null 2>&1; then
     _READ_CONFIG_RAW_BASH_SOURCE_0=""
   fi
   if [ -n "$_READ_CONFIG_RAW_BASH_SOURCE_0" ]; then
-    _read_config_lib_dir="$(cd "$(dirname "$_READ_CONFIG_RAW_BASH_SOURCE_0")" 2>/dev/null && pwd)"
+    # KAN-178 L5b: for a plain absolute path, ${path%/*} is the directory
+    # the old command prints. Any other path, and physical mode, runs it.
+    case "$_READ_CONFIG_RAW_BASH_SOURCE_0" in
+      */|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) _read_config_lib_dir="" ;;
+      /*/*) _read_config_lib_dir=${_READ_CONFIG_RAW_BASH_SOURCE_0%/*} ;;
+      *) _read_config_lib_dir="" ;;
+    esac
+    case "$-" in *P*) _read_config_lib_dir="" ;; esac
+    if [ -z "$_read_config_lib_dir" ] || [ ! -d "$_read_config_lib_dir" ] || [ ! -x "$_read_config_lib_dir" ]; then
+      _read_config_lib_dir="$(cd "$(dirname "$_READ_CONFIG_RAW_BASH_SOURCE_0")" 2>/dev/null && pwd)"
+    fi
     if [ -n "$_read_config_lib_dir" ] && [ -f "$_read_config_lib_dir/_lib-resolution-cache.sh" ]; then
       # shellcheck source=/dev/null
       . "$_read_config_lib_dir/_lib-resolution-cache.sh"
@@ -128,7 +138,17 @@ _config_repo_root() {
   raw_bash_source_0="${BASH_SOURCE[0]:-}"
   local lib_dir=""
   if [ -n "$raw_bash_source_0" ]; then
-    candidate_dir="$(cd "$(dirname "$raw_bash_source_0")" 2>/dev/null && pwd)"
+    # KAN-178 L5b: the same value without a subshell for a plain absolute
+    # path (see the self-location note at the top of this file).
+    case "$raw_bash_source_0" in
+      */|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) candidate_dir="" ;;
+      /*/*) candidate_dir=${raw_bash_source_0%/*} ;;
+      *) candidate_dir="" ;;
+    esac
+    case "$-" in *P*) candidate_dir="" ;; esac
+    if [ -z "$candidate_dir" ] || [ ! -d "$candidate_dir" ] || [ ! -x "$candidate_dir" ]; then
+      candidate_dir="$(cd "$(dirname "$raw_bash_source_0")" 2>/dev/null && pwd)"
+    fi
     if [ -n "$candidate_dir" ] && [ -f "$candidate_dir/_lib-ops-root.sh" ]; then
       # shellcheck source=/dev/null
       . "$candidate_dir/_lib-ops-root.sh"
