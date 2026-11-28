@@ -72,11 +72,76 @@ if ! command -v resolve_ops_root >/dev/null 2>&1 || ! command -v _resolution_cac
         # shellcheck source=/dev/null
         . "$_portfolio_paths_lib_dir/_lib-resolution-cache.sh"
       fi
+      # KAN-178 L9: the process-free dirname and basename. The file only
+      # defines functions, and the gates that compare paths load it anyway.
+      if [ -n "${BASH_VERSION:-}" ] && ! command -v _path_dirname_to >/dev/null 2>&1 \
+         && [ -f "$_portfolio_paths_lib_dir/_lib-path-resolve.sh" ]; then
+        # shellcheck source=/dev/null
+        . "$_portfolio_paths_lib_dir/_lib-path-resolve.sh"
+      fi
     fi
     unset _portfolio_paths_lib_dir
   fi
   unset _PORTFOLIO_PATHS_RAW_BASH_SOURCE_0
 fi
+
+# ------------------------------------------------------------------------------
+# KAN-178 L9: dirname, basename and lower-case without a process.
+#
+# _portfolio_dirname_to VAR PATH and _portfolio_basename_to VAR PATH store
+# the value of $(dirname "$PATH") or $(basename "$PATH"). They use
+# _path_dirname_to and _path_basename_to from _lib-path-resolve.sh when a
+# hook loaded that file (KAN-178 L8c), and run the command otherwise.
+#
+# _portfolio_lower_to VAR STRING stores the value of
+# $(printf '%s' "$STRING" | tr '[:upper:]' '[:lower:]'). For a string of
+# printable ASCII bytes, in the C, POSIX or an English locale, that is
+# A-Z to a-z, which 26 substitutions give. Any other byte or locale (a
+# Turkic locale maps I differently) runs tr, as before. Bash only.
+# ------------------------------------------------------------------------------
+_portfolio_dirname_to() {
+  if declare -F _path_dirname_to >/dev/null 2>&1; then
+    _path_dirname_to "$1" "$2"
+  else
+    printf -v "$1" '%s' "$(dirname "$2")"
+  fi
+}
+
+_portfolio_basename_to() {
+  if declare -F _path_basename_to >/dev/null 2>&1; then
+    _path_basename_to "$1" "$2"
+  else
+    printf -v "$1" '%s' "$(basename "$2")"
+  fi
+}
+
+_portfolio_lower_to() {
+  local __plw_s="$2" __plw_loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+  case "$__plw_loc" in
+    ''|C|POSIX|C.*|en_*) ;;
+    *)
+      printf -v "$1" '%s' "$(printf '%s' "$__plw_s" | tr '[:upper:]' '[:lower:]')"
+      return 0
+      ;;
+  esac
+  local LC_ALL=C
+  case "$__plw_s" in
+    *[!\ -~]*)
+      printf -v "$1" '%s' "$(printf '%s' "$__plw_s" | tr '[:upper:]' '[:lower:]')"
+      return 0
+      ;;
+  esac
+  __plw_s=${__plw_s//A/a}; __plw_s=${__plw_s//B/b}; __plw_s=${__plw_s//C/c}
+  __plw_s=${__plw_s//D/d}; __plw_s=${__plw_s//E/e}; __plw_s=${__plw_s//F/f}
+  __plw_s=${__plw_s//G/g}; __plw_s=${__plw_s//H/h}; __plw_s=${__plw_s//I/i}
+  __plw_s=${__plw_s//J/j}; __plw_s=${__plw_s//K/k}; __plw_s=${__plw_s//L/l}
+  __plw_s=${__plw_s//M/m}; __plw_s=${__plw_s//N/n}; __plw_s=${__plw_s//O/o}
+  __plw_s=${__plw_s//P/p}; __plw_s=${__plw_s//Q/q}; __plw_s=${__plw_s//R/r}
+  __plw_s=${__plw_s//S/s}; __plw_s=${__plw_s//T/t}; __plw_s=${__plw_s//U/u}
+  __plw_s=${__plw_s//V/v}; __plw_s=${__plw_s//W/w}; __plw_s=${__plw_s//X/x}
+  __plw_s=${__plw_s//Y/y}; __plw_s=${__plw_s//Z/z}
+  printf -v "$1" '%s' "$__plw_s"
+}
 
 # ------------------------------------------------------------------------------
 # Internal: resolve the ops-fork root. Walks up from the git toplevel
@@ -230,14 +295,16 @@ _portfolio_canonicalize() {
   esac
 
   dir="$p"
+  local base=""
   while [ -n "$dir" ] && [ "$dir" != "/" ] && [ ! -e "$dir" ]; do
+    _portfolio_basename_to base "$dir"
     if [ -z "$tail" ]; then
-      tail="$(basename "$dir")"
+      tail="$base"
     else
-      tail="$(basename "$dir")/$tail"
+      tail="$base/$tail"
     fi
     # Git for Windows dirname returns `C:` unchanged; stop there as at `/`.
-    up="$(dirname "$dir")"; [ "$up" = "$dir" ] && break; dir="$up"
+    _portfolio_dirname_to up "$dir"; [ "$up" = "$dir" ] && break; dir="$up"
   done
 
   if [ ! -e "$dir" ]; then
@@ -251,9 +318,11 @@ _portfolio_canonicalize() {
     # $dir resolved to an existing FILE (not a directory) partway through
     # the walk — canonicalize its parent and re-append its own basename.
     local parent
-    parent="$(cd "$(dirname "$dir")" 2>/dev/null && pwd -P)"
+    _portfolio_dirname_to up "$dir"
+    parent="$(cd "$up" 2>/dev/null && pwd -P)"
     if [ -n "$parent" ]; then
-      dir="$parent/$(basename "$dir")"
+      _portfolio_basename_to base "$dir"
+      dir="$parent/$base"
     else
       dir=""
     fi
@@ -594,8 +663,8 @@ portfolio_path_eq() {
   fi
 
   local a_lc b_lc
-  a_lc=$(printf '%s' "$a" | tr '[:upper:]' '[:lower:]')
-  b_lc=$(printf '%s' "$b" | tr '[:upper:]' '[:lower:]')
+  _portfolio_lower_to a_lc "$a"
+  _portfolio_lower_to b_lc "$b"
   [ "$a_lc" = "$b_lc" ]
 }
 
@@ -628,15 +697,15 @@ portfolio_path_under() {
         return 0
       fi
       local parent
-      parent=$(dirname "$cur")
+      _portfolio_dirname_to parent "$cur"
       [ "$parent" = "$cur" ] && break
       cur="$parent"
     done
   fi
 
   local path_lc dir_lc
-  path_lc=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
-  dir_lc=$(printf '%s' "$dir" | tr '[:upper:]' '[:lower:]')
+  _portfolio_lower_to path_lc "$path"
+  _portfolio_lower_to dir_lc "$dir"
   case "$path_lc" in
     "$dir_lc"|"$dir_lc"/*) return 0 ;;
   esac

@@ -76,9 +76,12 @@ case "$0" in
   *) _WUR_HOOK_DIR="" ;;
 esac
 case "$_WUR_HOOK_DIR" in
-  ''|*//*|*/./*|*/../*|*/.|*/..) _WUR_HOOK_DIR="" ;;
-  *) [ -d "$_WUR_HOOK_DIR" ] || _WUR_HOOK_DIR="" ;;
+  ''|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) _WUR_HOOK_DIR="" ;;
+  *) [ -d "$_WUR_HOOK_DIR" ] && [ -x "$_WUR_HOOK_DIR" ] || _WUR_HOOK_DIR="" ;;
 esac
+# KAN-178 L5b: in physical mode (set -P) pwd resolves links, so the old
+# command below runs instead.
+case "$-" in *P*) _WUR_HOOK_DIR="" ;; esac
 _WUR_HAVE_INPUT_LIB=0
 if [ -n "$_WUR_HOOK_DIR" ] && [ -r "$_WUR_HOOK_DIR/_lib-hook-input.sh" ] && . "$_WUR_HOOK_DIR/_lib-hook-input.sh"; then
   _WUR_HAVE_INPUT_LIB=1
@@ -202,7 +205,10 @@ LEGACY_COUNT=0
 shopt -s nullglob 2>/dev/null
 for MARKER in "$REVIEWS_DIR"/*.approved; do
   [ -f "$MARKER" ] || continue
-  NAME=$(basename "$MARKER")
+  # KAN-178 L9: a glob result ends in `.approved` and has no trailing
+  # slash, so its part after the last `/` is what basename prints. The
+  # reviews dir can hold about a hundred markers, one process each before.
+  NAME=${MARKER##*/}
   case "$NAME" in
     *__*) continue ;;
   esac
