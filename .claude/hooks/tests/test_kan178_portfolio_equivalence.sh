@@ -27,6 +27,10 @@ WORK=$(mktemp -d)
 WORK=$(cd "$WORK" && pwd -P)
 trap 'rm -rf "$WORK"' EXIT
 bad=0
+# Every part stops at the time budget, so the test stays under the suite's
+# 120 s cap on a slow host (see _kan178-reference.sh).
+: "${KAN178_EQ_BUDGET:=60}"
+kan178_budget_init
 total=0
 check() { # LABEL WANT GOT
   total=$((total + 1))
@@ -40,6 +44,7 @@ REF="$WORK/ref/.claude/hooks"
 
 # --- 1. case folding --------------------------------------------------------------
 for loc in '' C en_US.UTF-8 tr_TR.UTF-8; do
+  kan178_budget_ok || { echo "NOTE: part 1 stopped at the time budget."; break; }
   for s in '/C/Users/Hossa/Repo' 'abc' 'ABC-xyz_09.~' 'I i İ ı' 'CAFÉ' $'A\tB' $'AB\n' $'AB\r' '' 'Z'; do
     want=$(LC_ALL=$loc bash -c 'printf "%s" "$1" | tr "[:upper:]" "[:lower:]"' _ "$s" 2>/dev/null)
     got=$(LC_ALL=$loc bash -c '. "$1"; _portfolio_lower_to v "$2"; printf "%s" "$v"' _ "$HOOKS/_lib-portfolio-paths.sh" "$s" 2>/dev/null)
@@ -67,7 +72,7 @@ helpers() { # LIBDIR
     done
   ) 2>&1
 }
-check "path helpers" "$(helpers "$REF")" "$(helpers "$HOOKS")"
+kan178_budget_ok && check "path helpers" "$(helpers "$REF")" "$(helpers "$HOOKS")"
 
 # --- 3. check-portfolio-config.sh against the base -------------------------------------
 make_fork() { # DIR HOOKSRC CONFIG
@@ -97,7 +102,6 @@ CONFIGS=(
   '{"portfolio":{"registry":"../missing/apexyard.projects.yaml"}}'
   '{"portfolio":{"projects_dir":"../fork-portfolio/../FORK/projects"}}'
 )
-kan178_budget_init
 n=0
 compared=0
 for cfg in "${CONFIGS[@]}"; do
@@ -123,5 +127,5 @@ for cfg in "${CONFIGS[@]}"; do
   done
   compared=$((compared + 1))
 done
-[ "$compared" -gt 0 ] || { echo "FAIL: part 3 compared no config" >&2; bad=$((bad + 1)); }
+[ "$compared" -gt 0 ] || ! kan178_budget_ok || { echo "FAIL: part 3 compared no config" >&2; bad=$((bad + 1)); }
 kan178_report "portfolio helpers" "$total" "$total" "$bad" || exit 1

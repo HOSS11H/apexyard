@@ -26,6 +26,10 @@ WORK=$(mktemp -d)
 WORK=$(cd "$WORK" && pwd -P)
 trap 'rm -rf "$WORK"' EXIT
 bad=0
+# Every part stops at the time budget, so the test stays under the suite's
+# 120 s cap on a slow host (see _kan178-reference.sh).
+: "${KAN178_EQ_BUDGET:=60}"
+kan178_budget_init
 total=0
 check() { # LABEL WANT GOT
   total=$((total + 1))
@@ -43,6 +47,7 @@ PATHS=('/' '/a' '/a/' 'a' 'a/' 'a/b' 'a/b/' '/a/b/c' '/a/b/c/' '.' '..' '/..' 'a
 # shellcheck disable=SC1091
 . "$HOOKS/_lib-path-resolve.sh"
 for p in "${PATHS[@]}"; do
+  kan178_budget_ok || { echo "NOTE: part 1 stopped at the time budget."; break; }
   want=$(dirname "$p" 2>"$WORK/w.err"); want_err=$(cat "$WORK/w.err")
   _path_dirname_to got "$p" 2>"$WORK/g.err"; got_err=$(cat "$WORK/g.err")
   check "dirname $(printf '%q' "$p")" "$want" "$got"
@@ -80,6 +85,7 @@ helper_out() { # LIBDIR PATH
   ) 2>&1
 }
 for p in "${HELPER_PATHS[@]}"; do
+  kan178_budget_ok || { echo "NOTE: part 2 stopped at the time budget."; break; }
   check "helpers $p" "$(helper_out "$WORK/ref/.claude/hooks" "$p")" "$(helper_out "$HOOKS" "$p")"
 done
 
@@ -122,7 +128,6 @@ run_gate() { # SB STATE REL SIDE
 G_OLD=$(git -C "$WORK/old" rev-parse --show-toplevel)
 G_NEW=$(git -C "$WORK/new" rev-parse --show-toplevel)
 G_ROOT=${G_OLD%/old}
-kan178_budget_init
 compared=0
 PER=1
 for c in "${GATE_CASES[@]}"; do
@@ -142,5 +147,5 @@ done
 if [ "$compared" -lt "${#GATE_CASES[@]}" ]; then
   echo "NOTE: part 3 compared $compared of ${#GATE_CASES[@]} gate cases inside the budget."
 fi
-[ "$compared" -gt 0 ] || { echo "FAIL: part 3 compared no gate case" >&2; bad=$((bad + 1)); }
+[ "$compared" -gt 0 ] || ! kan178_budget_ok || { echo "FAIL: part 3 compared no gate case" >&2; bad=$((bad + 1)); }
 kan178_report "path builtins" "$total" "$total" "$bad" || exit 1

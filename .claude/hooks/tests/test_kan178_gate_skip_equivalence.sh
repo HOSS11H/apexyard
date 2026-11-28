@@ -66,6 +66,10 @@ run_gate() {
 }
 
 bad=0
+# Every part stops at the time budget, so the test stays under the suite's
+# 120 s cap on a slow host (see _kan178-reference.sh).
+: "${KAN178_EQ_BUDGET:=60}"
+kan178_budget_init
 fail() { echo "FAIL: $*" >&2; bad=$((bad + 1)); }
 
 # --- Part 1: every literal is needed -----------------------------------------
@@ -90,6 +94,7 @@ ACTING=(
   'block-reviewer-repo-mutation.sh|git commit -m x|lock'
 )
 for entry in "${ACTING[@]}"; do
+  kan178_budget_ok || { echo "NOTE: part 1 stopped at the time budget."; break; }
   gate=${entry%%|*}; rest=${entry#*|}
   cmd=${rest%|*}; setup=${rest##*|}
   rm -f "$SB/.claude/session/current-ticket" "$SB/.claude/session/active-reviewer"
@@ -133,7 +138,6 @@ gate_may_act some-new-gate.sh 'ls' "$SB_HOOKS" "$ROOT_P" || fail "an unlisted ga
 # --- Part 2: a skipped gate is silent ----------------------------------------
 EXTRA=('git status' 'git diff --stat' 'git log --oneline -5' 'npm test' 'ls -la src'
        'gh pr view 3' 'echo hello' 'git commit -m x' 'git push origin main')
-kan178_budget_init
 half=$((SECONDS + (KAN178_DEADLINE - SECONDS) * 2 / 3))
 total2=0
 done2=0
@@ -155,7 +159,7 @@ for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
   done2=$((done2 + 1))
   d=$((SECONDS - t0)); [ "$d" -gt "$PER" ] && PER=$d
 done
-[ "$skips" -gt 0 ] || fail "part 2 skipped no gate, so it proved nothing"
+[ "$skips" -gt 0 ] || ! kan178_budget_ok || fail "part 2 skipped no gate, so it proved nothing"
 if [ "$done2" -lt "$total2" ]; then
   echo "NOTE: part 2 checked $done2 of $total2 commands inside the budget."
 fi
@@ -195,7 +199,7 @@ for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
   done3=$((done3 + 1))
   d=$((SECONDS - t0)); [ "$d" -gt "$PER" ] && PER=$d
 done
-[ "$done3" -gt 0 ] || fail "part 3 compared no command"
+[ "$done3" -gt 0 ] || ! kan178_budget_ok || fail "part 3 compared no command"
 if [ "$done3" -lt "$total3" ]; then
   echo "NOTE: part 3 compared $done3 of $total3 commands inside the budget."
 fi

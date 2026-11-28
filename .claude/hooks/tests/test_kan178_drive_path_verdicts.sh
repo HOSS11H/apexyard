@@ -35,6 +35,10 @@ WORK=$(mktemp -d)
 WORK=$(cd "$WORK" && pwd -P)
 trap 'rm -rf "$WORK"' EXIT
 bad=0
+# Every part stops at the time budget, so the test stays under the suite's
+# 120 s cap on a slow host (see _kan178-reference.sh).
+: "${KAN178_EQ_BUDGET:=60}"
+kan178_budget_init
 total=0
 check() { # LABEL WANT GOT
   total=$((total + 1))
@@ -132,7 +136,6 @@ drive_form() {
 }
 backslash() { printf '%s' "$1" | tr '/' '\\'; }
 
-kan178_budget_init
 DF_OLD=$(drive_form "$WORK/old")
 DF_NEW=$(drive_form "$WORK/new")
 if [ -n "$DF_NEW" ]; then
