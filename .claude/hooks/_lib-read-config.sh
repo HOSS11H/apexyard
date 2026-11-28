@@ -76,7 +76,13 @@ fi
 # no-op, and one that only shows up on whichever platform we didn't test.
 # A real CR byte is unambiguous on every implementation.
 # See me2resh/apexyard#1019.
-_CR=$(printf '\r')
+# KAN-178 L10: bash writes the byte with $'\r' and starts no subshell. Other
+# shells (this file must source under dash) keep printf.
+if [ -n "${BASH_VERSION:-}" ]; then
+  _CR=$'\r'
+else
+  _CR=$(printf '\r')
+fi
 _CONFIG_CACHE=""
 _CONFIG_WARNED_NO_JQ=""
 _CONFIG_ROOT_CACHE=""
