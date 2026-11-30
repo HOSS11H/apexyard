@@ -87,7 +87,14 @@ fi
 # worktree prefix under the main clone.
 _rmt_is_meta_exempt() {
   if command -v ticket_path_is_meta_exempt >/dev/null 2>&1; then
-    ticket_path_is_meta_exempt "$1" migration
+    # A Bash target with a backslash keeps its base handling (KAN-178).
+    local map=1
+    if [ "${TOOL_NAME:-}" = "Bash" ]; then
+      case "$1" in
+        *'\'*) map=0 ;;
+      esac
+    fi
+    TICKET_PATH_MAP_DRIVE="$map" ticket_path_is_meta_exempt "$1" migration
     return $?
   fi
   # Lib missing (partial checkout): fail closed — do not path-exempt.
@@ -173,6 +180,38 @@ if [ "$TOOL_NAME" = "Bash" ]; then
   FILE_PATH=""
 fi
 
+# KAN-178 (operator decision, KAN-178 comment 13150): a drive-letter path
+# (C:\... or C:/...) is absolute. Map it to /c/... with the L8b transform,
+# so the migration patterns, which need `/`, see it as on Linux. A Bash
+# target that holds a backslash is not mapped: there the backslash is a
+# shell escape, not a separator (see require-active-ticket.sh).
+_RMT_FROM_DRIVE=0
+if declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
+  if [ "$TOOL_NAME" = "Bash" ]; then
+    _rmt_mapped_targets=""
+    while IFS= read -r _tgt; do
+      case "$_tgt" in
+        *'\'*) ;;
+        ?*)
+          _windows_path_to_posix_to _rmt_mapped "$_tgt"
+          if [ "$_rmt_mapped" != "$_tgt" ]; then
+            _tgt=$_rmt_mapped
+            _RMT_FROM_DRIVE=1
+          fi
+          ;;
+      esac
+      _rmt_mapped_targets="${_rmt_mapped_targets}${_tgt}"$'\n'
+    done <<< "$BASH_TARGETS"
+    [ "$_RMT_FROM_DRIVE" = 1 ] && BASH_TARGETS=${_rmt_mapped_targets%$'\n'}
+  elif [ -n "$FILE_PATH" ]; then
+    _windows_path_to_posix_to _rmt_mapped "$FILE_PATH"
+    if [ "$_rmt_mapped" != "$FILE_PATH" ]; then
+      FILE_PATH=$_rmt_mapped
+      _RMT_FROM_DRIVE=1
+    fi
+  fi
+fi
+
 if [ "$TOOL_NAME" != "Bash" ]; then
   if [ -z "$FILE_PATH" ]; then
     exit 0
@@ -187,6 +226,12 @@ fi
 # (before the first meta-exempt check). Reuse them here.
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
+# KAN-178: git prints C:/... on Windows. When a target was mapped to /c/...,
+# put the root in the same form, as require-active-ticket.sh does, so the
+# ops root, the workspace dir and the marker tiers match the target.
+if [ "$_RMT_FROM_DRIVE" = 1 ] && [ -n "$REPO_ROOT" ]; then
+  _windows_path_to_posix_to REPO_ROOT "$REPO_ROOT"
+fi
 OPS_ROOT=""
 if [ -n "$REPO_ROOT" ]; then
   if [ -f "$HOOK_DIR/_lib-ops-root.sh" ]; then
