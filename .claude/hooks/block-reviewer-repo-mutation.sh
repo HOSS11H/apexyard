@@ -31,7 +31,7 @@ esac
 # a directory that is not searchable. Both take the old command.
 case "$-" in *P*) HOOK_DIR="" ;; esac
 case "$HOOK_DIR" in
-  ''|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) ;;
+  ''|*/|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) ;;
   *) [ -d "$HOOK_DIR" ] && [ -x "$HOOK_DIR" ] || HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) ;;
 esac
 

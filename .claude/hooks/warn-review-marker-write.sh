@@ -320,7 +320,7 @@ case "$0" in
   *) HOOK_DIR="" ;;
 esac
 case "$HOOK_DIR" in
-  ''|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) HOOK_DIR="" ;;
+  ''|*/|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) HOOK_DIR="" ;;
   *) [ -d "$HOOK_DIR" ] && [ -x "$HOOK_DIR" ] || HOOK_DIR="" ;;
 esac
 # KAN-178 L5b: in physical mode (set -P) pwd resolves links, so the old

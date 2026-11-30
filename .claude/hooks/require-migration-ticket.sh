@@ -56,7 +56,7 @@ esac
 # a directory that is not searchable. Both take the old command.
 case "$-" in *P*) HOOK_DIR="" ;; esac
 case "$HOOK_DIR" in
-  ''|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+  ''|*/|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
   *) [ -d "$HOOK_DIR" ] && [ -x "$HOOK_DIR" ] || HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
 esac
 

@@ -78,7 +78,7 @@ esac
 # a directory that is not searchable. Both take the old command.
 case "$-" in *P*) _RATC_HOOK_DIR="" ;; esac
 case "$_RATC_HOOK_DIR" in
-  ''|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+  ''|*/|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
   *) [ -d "$_RATC_HOOK_DIR" ] && [ -x "$_RATC_HOOK_DIR" ] || _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
 esac
 
