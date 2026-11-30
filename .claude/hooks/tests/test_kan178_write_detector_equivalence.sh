@@ -54,7 +54,8 @@ timed_rc() {
 }
 
 kan178_budget_init
-MAIN_END=$((SECONDS + ${KAN178_EQ_BUDGET:-90} / 2))
+# Half the budget, and no budget on CI (see _kan178-reference.sh).
+MAIN_END=$((SECONDS + (KAN178_DEADLINE - SECONDS) / 2))
 FAILS=0
 
 # --- 1. Corpus equivalence -------------------------------------------------
@@ -65,7 +66,7 @@ FAILS=0
   . "$REF/_lib-detect-bash-write.sh"
   i=0
   for c in "${KAN178_COMMANDS[@]}"; do
-    budget_left_for "$MAIN_END" || break
+    [ "$i" -eq 0 ] || budget_left_for "$MAIN_END" || break
     timed_rc bash_command_appears_to_write "$c"
     printf '%s %s\n' "$i" "$?"
     i=$((i + 1))
@@ -98,10 +99,12 @@ kan178_report "appears_to_write corpus" "$n" "${#KAN178_COMMANDS[@]}" "$bad" || 
 (
   # shellcheck disable=SC1091
   . "$REF/_lib-detect-bash-write.sh"
+  j=0
   for c in "${MUT_CASES[@]}"; do
-    budget_left_for "$KAN178_DEADLINE" || break
+    [ "$j" -eq 0 ] || budget_left_for "$KAN178_DEADLINE" || break
     timed_rc bash_command_appears_to_write "$c"
     printf '%s\n' "$?"
+    j=$((j + 1))
   done
 ) > "$WORK/mut-old.txt"
 m=0
@@ -138,7 +141,7 @@ check_elements() {
   local kind="$1" count="$2" label="$3" i unpinned=0 checked=0
   i=0
   while [ "$i" -lt "$count" ]; do
-    budget_left_for "$KAN178_DEADLINE" || break
+    [ "$checked" -eq 0 ] || budget_left_for "$KAN178_DEADLINE" || break
     if timed_rc mutant_changes "$kind" "$i"; then :; else
       unpinned=$((unpinned + 1))
       echo "UNPINNED: removing $label $i changed no answer in $m case(s)" >&2
@@ -146,8 +149,15 @@ check_elements() {
     checked=$((checked + 1))
     i=$((i + 1))
   done
+  if [ "$checked" -eq 0 ]; then
+    echo "FAIL: checked no $label element" >&2
+    return 1
+  fi
   if [ "$checked" -lt "$count" ]; then
-    echo "NOTE: checked $checked of $count $label element(s) inside the budget."
+    kan178_partial "checked $checked of $count $label element(s)" || return 1
+  fi
+  if [ "$m" -lt "${#MUT_CASES[@]}" ]; then
+    kan178_partial "the $label check read $m of ${#MUT_CASES[@]} mutation cases" || return 1
   fi
   if [ "$m" -lt "${#MUT_CASES[@]}" ] && [ "$unpinned" -gt 0 ]; then
     # On a slow host the pinning case may be past the budget. Only a run that
@@ -170,7 +180,8 @@ if [ "$m" -gt 0 ]; then
   check_elements word "$n_word" "pre-check word" || FAILS=$((FAILS + 1))
   check_elements part "$n_part" "union part" || FAILS=$((FAILS + 1))
 else
-  echo "NOTE: no mutation case fit inside the budget."
+  echo "FAIL: the mutation checks read no base answer" >&2
+  FAILS=$((FAILS + 1))
 fi
 
 if [ "$FAILS" -gt 0 ]; then

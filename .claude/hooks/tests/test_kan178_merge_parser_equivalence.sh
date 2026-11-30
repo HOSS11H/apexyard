@@ -49,7 +49,8 @@ timed_rc() {
 }
 
 kan178_budget_init
-MAIN_END=$((SECONDS + ${KAN178_EQ_BUDGET:-90} * 3 / 4))
+# Three quarters of the budget, and no budget on CI (see _kan178-reference.sh).
+MAIN_END=$((SECONDS + (KAN178_DEADLINE - SECONDS) * 3 / 4))
 FAILS=0
 
 # answers LIBDIR LIMIT: print "<is_merge_command> <is_merge_command_raw>"
@@ -65,7 +66,7 @@ answers() {
       if [ -n "$limit" ]; then
         [ "$i" -lt "$limit" ] || break
       else
-        budget_left_for "$MAIN_END" || break
+        [ "$i" -eq 0 ] || budget_left_for "$MAIN_END" || break
       fi
       timed_rc is_merge_command "$c"
       a=$?
@@ -94,16 +95,22 @@ kan178_report "merge parser corpus" "$n" "${#CORPUS[@]}" "$bad" || FAILS=$((FAIL
 (
   # shellcheck disable=SC1091
   . "$REF/_lib-extract-pr.sh"
+  j=0
   for c in "${MUT_CASES[@]}"; do
-    budget_left_for "$KAN178_DEADLINE" || break
+    [ "$j" -eq 0 ] || budget_left_for "$KAN178_DEADLINE" || break
     timed_rc is_merge_command "$c"
     printf '%s\n' "$?"
+    j=$((j + 1))
   done
 ) > "$WORK/mut-old.txt"
 m=0
 MUT_OLD=()
 while IFS= read -r v; do MUT_OLD[m]=$v; m=$((m + 1)); done < "$WORK/mut-old.txt"
 
+if [ "$m" -lt "${#MUT_CASES[@]}" ]; then
+  kan178_partial "the merge pre-check pin check read $m of ${#MUT_CASES[@]} cases; it needs every case" \
+    || FAILS=$((FAILS + 1))
+fi
 if [ "$m" -eq "${#MUT_CASES[@]}" ]; then
   count=$(
     # shellcheck disable=SC1091
@@ -136,8 +143,6 @@ if [ "$m" -eq "${#MUT_CASES[@]}" ]; then
   else
     FAILS=$((FAILS + 1))
   fi
-else
-  echo "NOTE: the merge pre-check pin cases did not fit inside the budget."
 fi
 
 if [ "$FAILS" -gt 0 ]; then

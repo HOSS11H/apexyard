@@ -161,7 +161,7 @@ for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
 done
 [ "$skips" -gt 0 ] || fail "part 2 skipped no gate, so it proved nothing"
 if [ "$done2" -lt "$total2" ]; then
-  echo "NOTE: part 2 checked $done2 of $total2 commands inside the budget."
+  kan178_partial "part 2 checked $done2 of $total2 commands" || bad=$((bad + 1))
 fi
 
 # --- Part 3: base and current dispatcher agree ---------------------------------
@@ -201,7 +201,7 @@ for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
 done
 [ "$done3" -gt 0 ] || fail "part 3 compared no command"
 if [ "$done3" -lt "$total3" ]; then
-  echo "NOTE: part 3 compared $done3 of $total3 commands inside the budget."
+  kan178_partial "part 3 compared $done3 of $total3 commands" || bad=$((bad + 1))
 fi
 
 if [ "$bad" -ne 0 ]; then
