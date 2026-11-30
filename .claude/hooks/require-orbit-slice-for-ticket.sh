@@ -19,6 +19,11 @@ tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)
 [ "$tool" = Bash ] || exit 0
 command=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
 [ -n "$command" ] || exit 0
+# KAN-178: keep in step with gate_may_act in _lib-gate-prefilter.sh. The
+# dispatcher skips this hook when the command holds none of the literals on
+# the last line of this note. A new pattern in the next test needs its literal
+# on that line and in gate_may_act. test_kan178_prefilter_drift.sh checks both.
+# gate_may_act literals: create|api repos/
 case "$command" in *create*|*'api repos/'*) : ;; *) exit 0 ;; esac
 
 hook_dir=$(cd "$(dirname "$0")" && pwd)

@@ -372,6 +372,12 @@ _brrm_first_re=""
 for _brrm_p in "${_BRRM_FIRST_PATTERNS[@]}"; do
   _brrm_first_re="${_brrm_first_re:+$_brrm_first_re|}($_brrm_p)"
 done
+# KAN-178: keep in step with gate_may_act in _lib-gate-prefilter.sh. When a
+# review lock is armed, the dispatcher skips this hook only for a command that
+# holds none of the literals on the last line of this note. A check that can
+# block without the word git needs its literal on that line and in
+# gate_may_act. test_kan178_prefilter_drift.sh checks both.
+# gate_may_act literals: git
 case "$COMMAND" in
   *git*)
     _brrm_rc=0

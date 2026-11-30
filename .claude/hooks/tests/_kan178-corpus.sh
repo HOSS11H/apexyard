@@ -161,6 +161,53 @@ EOF"
   'git clean -fd'
 )
 
+# Commands that are writes for the base detector because of exactly one
+# pre-check literal or one union part. test_kan178_write_detector_equivalence.sh
+# runs its mutation checks on these. test_kan178_prefilter_drift.sh needs a
+# case here for each matcher in bash_command_appears_to_write, so a new
+# matcher needs a new case.
+# shellcheck disable=SC2034  # used by the tests that source this file
+KAN178_WRITE_MUT_CASES=(
+  'echo x > out.txt'
+  'echo a\btee f'
+  'git log --output=log.txt'
+  'tee out.txt'
+  'sed -i s/a/b/ f.txt'
+  "sed -n '/x/w out' f"
+  "echo 'a' | sed -n 'w out' f"
+  "awk -i inplace '{print}' f.txt"
+  'cp a b'
+  'mv a b'
+  'rm -rf build'
+  'dd if=a of=b'
+  'install -m 644 a b'
+  'tar -xf a.tar'
+  'tar --extract -f a.tar'
+  'curl -o page.html https://example.com'
+  'wget -O page.html https://example.com'
+  'sort -o out.txt in.txt'
+  'yq -i .a=1 f.yaml'
+  "python3 -c \"open('f','w').write('x')\""
+  "python3 - <<'EOF'
+open('f','w')
+EOF"
+  "node -e \"require('fs').writeFileSync('f','x')\""
+  "node <<EOF
+require('fs').writeFileSync('f','x')
+EOF"
+  "ruby -e \"File.write('f','x')\""
+  "ruby <<EOF
+File.write('f','x')
+EOF"
+  "perl -e 'unlink \"f\"'"
+  "php -r 'unlink(\"f\");'"
+  'go run main.go'
+  'deno run x.ts'
+  'deno x.ts'
+  'bun run x.ts'
+  'bun x.ts'
+)
+
 # Merge-shaped and merge-adjacent commands for is_merge_command.
 # shellcheck disable=SC2034  # used by the tests that source this file
 KAN178_MERGE_COMMANDS=(

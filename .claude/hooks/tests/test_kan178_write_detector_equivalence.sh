@@ -34,48 +34,9 @@ kan178_reference_dir "$WORK/ref" \
   .claude/hooks/_lib-command-scrub.sh || exit 1
 REF="$WORK/ref/.claude/hooks"
 
-# Commands that are writes for the base detector because of exactly one
-# pre-check literal or one union part. Checks 2 and 3 run on these.
-MUT_CASES=(
-  'echo x > out.txt'
-  'echo a\btee f'
-  'git log --output=log.txt'
-  'tee out.txt'
-  'sed -i s/a/b/ f.txt'
-  "sed -n '/x/w out' f"
-  "echo 'a' | sed -n 'w out' f"
-  "awk -i inplace '{print}' f.txt"
-  'cp a b'
-  'mv a b'
-  'rm -rf build'
-  'dd if=a of=b'
-  'install -m 644 a b'
-  'tar -xf a.tar'
-  'tar --extract -f a.tar'
-  'curl -o page.html https://example.com'
-  'wget -O page.html https://example.com'
-  'sort -o out.txt in.txt'
-  'yq -i .a=1 f.yaml'
-  "python3 -c \"open('f','w').write('x')\""
-  "python3 - <<'EOF'
-open('f','w')
-EOF"
-  "node -e \"require('fs').writeFileSync('f','x')\""
-  "node <<EOF
-require('fs').writeFileSync('f','x')
-EOF"
-  "ruby -e \"File.write('f','x')\""
-  "ruby <<EOF
-File.write('f','x')
-EOF"
-  "perl -e 'unlink \"f\"'"
-  "php -r 'unlink(\"f\");'"
-  'go run main.go'
-  'deno run x.ts'
-  'deno x.ts'
-  'bun run x.ts'
-  'bun x.ts'
-)
+# Checks 2 and 3 run on KAN178_WRITE_MUT_CASES (_kan178-corpus.sh), which
+# test_kan178_prefilter_drift.sh also reads.
+MUT_CASES=("${KAN178_WRITE_MUT_CASES[@]}")
 
 PER_CALL=1
 # budget_left_for SLICE_END — 0 while one more call fits before SLICE_END.

@@ -39,6 +39,13 @@ fi
 WARN_TMP=0
 WARN_HARD_RESET=0
 
+# KAN-178: keep in step with gate_may_act in _lib-gate-prefilter.sh. The
+# dispatcher skips this hook when the command holds none of the literals on
+# the last line of this note. A new pattern in the two tests below needs its
+# literal on that line and in gate_may_act. test_kan178_prefilter_drift.sh
+# checks both.
+# gate_may_act literals: /tmp|/var/folders|reset|clean|checkout
+
 # Match `cd` into /tmp, /private/tmp (macOS symlink target), or /var/folders
 # (macOS's actual TMPDIR). Word-boundary on `cd` so `bundle exec cd-tool` etc.
 # don't false-positive.
