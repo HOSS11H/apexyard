@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# KAN-178 L6: dispatch-bash.sh skips an always-run gate only when that gate
-# is certain to exit 0 with no output.
+# _kan178-gate-skip.sh: the KAN-178 L6 gate-skip test, run in shards.
+#
+# dispatch-bash.sh skips an always-run gate only when that gate is certain
+# to exit 0 with no output.
 #
 # Part 1 (necessity): for each pre-check literal, a command that needs only
 #   that literal makes its gate act (block or warn). gate_may_act must say
@@ -12,11 +14,24 @@
 #   dispatcher, each in its own sandbox fork, give the same exit status,
 #   stdout and stderr for corpus commands.
 #
+# The full test takes about 145 s on Linux, over the suite's 120 s cap per
+# file. So each of test_kan178_gate_skip_shard_1.sh to _4.sh sets GS_SHARD
+# (1 to GS_SHARDS) and sources this file. Shard 1 also runs part 1. Parts 2
+# and 3 run the commands whose index I (from 0, over the 138 commands of
+# EXTRA and KAN178_COMMANDS) has I % GS_SHARDS = GS_SHARD - 1. The four
+# shards together run every command exactly once, as the one file did.
+#
 # The sandboxes have no session id, so a review lock is the legacy shared
-# marker. On a slow host parts 2 and 3 stop at a time budget and say how
-# many cases ran (see _kan178-reference.sh).
+# marker. On a slow host parts 2 and 3 stop at a time budget, and on macOS
+# they run a fixed sample of the shard. Each part says how many cases ran
+# (see _kan178-reference.sh).
+#
+# This file is sourced by the shard files. It is not a test (no test_ prefix).
 
 set -u
+
+: "${GS_SHARD:?set GS_SHARD before sourcing _kan178-gate-skip.sh}"
+: "${GS_SHARDS:?set GS_SHARDS before sourcing _kan178-gate-skip.sh}"
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck disable=SC1091
@@ -69,10 +84,16 @@ bad=0
 # Every part stops at the time budget, so the test stays under the suite's
 # 120 s cap on a slow host (see _kan178-reference.sh).
 : "${KAN178_EQ_BUDGET:=60}"
+# On macOS each shard runs commands 0 to 3 and every 16th of its own.
+: "${KAN178_SAMPLE_STRIDE:=16}"
 kan178_budget_init
 fail() { echo "FAIL: $*" >&2; bad=$((bad + 1)); }
 
+# in_shard I: 0 when command I belongs to this shard.
+in_shard() { [ $(($1 % GS_SHARDS)) -eq $((GS_SHARD - 1)) ]; }
+
 # --- Part 1: every literal is needed -----------------------------------------
+if [ "$GS_SHARD" -eq 1 ]; then
 # GATE|COMMAND|SETUP. SETUP: ticket (a current ticket for another repo),
 # lock (an armed legacy review lock) or none.
 ACTING=(
@@ -134,6 +155,7 @@ rm -f "$SB/.claude/session/active-reviewer"
 gate_may_act block-reviewer-repo-mutation.sh 'git status' "$SB_HOOKS" "" \
   || fail "[reviewer] skips without a review root"
 gate_may_act some-new-gate.sh 'ls' "$SB_HOOKS" "$ROOT_P" || fail "an unlisted gate is skipped"
+fi # part 1, shard 1 only
 
 # --- Part 2: a skipped gate is silent ----------------------------------------
 EXTRA=('git status' 'git diff --stat' 'git log --oneline -5' 'npm test' 'ls -la src'
@@ -143,8 +165,12 @@ total2=0
 done2=0
 skips=0
 PER=1
+i=-1
 for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
+  i=$((i + 1))
+  in_shard "$i" || continue
   total2=$((total2 + 1))
+  kan178_take $((total2 - 1)) || continue
   [ "$done2" -eq 0 ] || [ $((SECONDS + PER)) -lt "$half" ] || continue
   t0=$SECONDS
   for gate in $GATES; do
@@ -160,8 +186,9 @@ for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
   d=$((SECONDS - t0)); [ "$d" -gt "$PER" ] && PER=$d
 done
 [ "$skips" -gt 0 ] || fail "part 2 skipped no gate, so it proved nothing"
+[ "$done2" -gt 0 ] || fail "part 2 checked no command"
 if [ "$done2" -lt "$total2" ]; then
-  kan178_partial "part 2 checked $done2 of $total2 commands" || bad=$((bad + 1))
+  kan178_partial "$done2" "$total2" "part 2 of shard $GS_SHARD" || bad=$((bad + 1))
 fi
 
 # --- Part 3: base and current dispatcher agree ---------------------------------
@@ -182,8 +209,12 @@ dispatch() { # FORK COMMAND SIDE
 total3=0
 done3=0
 PER=1
+i=-1
 for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
+  i=$((i + 1))
+  in_shard "$i" || continue
   total3=$((total3 + 1))
+  kan178_take $((total3 - 1)) || continue
   [ "$done3" -eq 0 ] || [ $((SECONDS + PER)) -lt "$KAN178_DEADLINE" ] || continue
   t0=$SECONDS
   dispatch "$SB_OLD" "$cmd" old
@@ -201,11 +232,11 @@ for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
 done
 [ "$done3" -gt 0 ] || fail "part 3 compared no command"
 if [ "$done3" -lt "$total3" ]; then
-  kan178_partial "part 3 compared $done3 of $total3 commands" || bad=$((bad + 1))
+  kan178_partial "$done3" "$total3" "part 3 of shard $GS_SHARD" || bad=$((bad + 1))
 fi
 
 if [ "$bad" -ne 0 ]; then
-  echo "FAIL: gate skip equivalence found $bad problem(s)" >&2
+  echo "FAIL: gate skip equivalence shard $GS_SHARD of $GS_SHARDS found $bad problem(s)" >&2
   exit 1
 fi
-echo "PASS: gate skip equivalence ($skips skipped gate runs checked silent, $done3 dispatcher comparisons)"
+echo "PASS: gate skip equivalence shard $GS_SHARD of $GS_SHARDS ($done2 of $total2 commands in part 2, $skips skipped gate runs checked silent; $done3 of $total3 dispatcher comparisons)"

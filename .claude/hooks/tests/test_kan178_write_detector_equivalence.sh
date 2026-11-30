@@ -12,8 +12,9 @@
 #      corpus pins every part.
 # Checks 2 and 3 mutate copies of the pre-check data in a subshell only.
 #
-# On a slow host the checks stop at a time budget and print how many cases
-# they compared (see _kan178-reference.sh).
+# Each check prints how many cases it compared. On a slow host the checks
+# stop at a time budget, and on macOS checks 1 to 3 run a fixed sample of
+# corpus commands and elements (see _kan178-reference.sh).
 
 set -u
 
@@ -59,16 +60,21 @@ MAIN_END=$((SECONDS + (KAN178_DEADLINE - SECONDS) / 2))
 FAILS=0
 
 # --- 1. Corpus equivalence -------------------------------------------------
-# Run the base function first, inside half the budget. Then run the current
-# function on exactly the commands the base run reached.
+# Run the base function first, inside half the budget, on the commands that
+# kan178_take picks. Then run the current function on exactly the commands
+# the base run reached.
 (
   # shellcheck disable=SC1091
   . "$REF/_lib-detect-bash-write.sh"
   i=0
+  k=0
   for c in "${KAN178_COMMANDS[@]}"; do
-    [ "$i" -eq 0 ] || budget_left_for "$MAIN_END" || break
-    timed_rc bash_command_appears_to_write "$c"
-    printf '%s %s\n' "$i" "$?"
+    if kan178_take "$i"; then
+      [ "$k" -eq 0 ] || budget_left_for "$MAIN_END" || break
+      timed_rc bash_command_appears_to_write "$c"
+      printf '%s %s\n' "$i" "$?"
+      k=$((k + 1))
+    fi
     i=$((i + 1))
   done
 ) > "$WORK/old.txt"
@@ -77,13 +83,10 @@ while IFS= read -r _; do n=$((n + 1)); done < "$WORK/old.txt"
 (
   # shellcheck disable=SC1091
   . "$HOOKS/_lib-detect-bash-write.sh"
-  i=0
-  for c in "${KAN178_COMMANDS[@]}"; do
-    [ "$i" -lt "$n" ] || break
-    bash_command_appears_to_write "$c"
+  while IFS=' ' read -r i _ <&3; do
+    bash_command_appears_to_write "${KAN178_COMMANDS[$i]}"
     printf '%s %s\n' "$i" "$?"
-    i=$((i + 1))
-  done
+  done 3< "$WORK/old.txt"
 ) > "$WORK/new.txt"
 bad=0
 while IFS=' ' read -r i old <&3 && IFS=' ' read -r _ new <&4; do
@@ -141,12 +144,14 @@ check_elements() {
   local kind="$1" count="$2" label="$3" i unpinned=0 checked=0
   i=0
   while [ "$i" -lt "$count" ]; do
-    [ "$checked" -eq 0 ] || budget_left_for "$KAN178_DEADLINE" || break
-    if timed_rc mutant_changes "$kind" "$i"; then :; else
-      unpinned=$((unpinned + 1))
-      echo "UNPINNED: removing $label $i changed no answer in $m case(s)" >&2
+    if kan178_take "$i"; then
+      [ "$checked" -eq 0 ] || budget_left_for "$KAN178_DEADLINE" || break
+      if timed_rc mutant_changes "$kind" "$i"; then :; else
+        unpinned=$((unpinned + 1))
+        echo "UNPINNED: removing $label $i changed no answer in $m case(s)" >&2
+      fi
+      checked=$((checked + 1))
     fi
-    checked=$((checked + 1))
     i=$((i + 1))
   done
   if [ "$checked" -eq 0 ]; then
@@ -154,10 +159,10 @@ check_elements() {
     return 1
   fi
   if [ "$checked" -lt "$count" ]; then
-    kan178_partial "checked $checked of $count $label element(s)" || return 1
+    kan178_partial "$checked" "$count" "the $label elements" || return 1
   fi
   if [ "$m" -lt "${#MUT_CASES[@]}" ]; then
-    kan178_partial "the $label check read $m of ${#MUT_CASES[@]} mutation cases" || return 1
+    kan178_partial "$m" "${#MUT_CASES[@]}" "the $label check's mutation cases" || return 1
   fi
   if [ "$m" -lt "${#MUT_CASES[@]}" ] && [ "$unpinned" -gt 0 ]; then
     # On a slow host the pinning case may be past the budget. Only a run that

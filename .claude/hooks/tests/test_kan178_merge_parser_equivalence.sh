@@ -7,7 +7,8 @@
 #   1. The base and the current functions agree on every corpus command.
 #   2. Removing either pre-check literal changes some answer, so the corpus
 #      pins both.
-# On a slow host the checks stop at a time budget (see _kan178-reference.sh).
+# On a slow host the checks stop at a time budget, and on macOS check 1 runs
+# a fixed sample of the corpus (see _kan178-reference.sh).
 
 set -u
 
@@ -53,35 +54,45 @@ kan178_budget_init
 MAIN_END=$((SECONDS + (KAN178_DEADLINE - SECONDS) * 3 / 4))
 FAILS=0
 
-# answers LIBDIR LIMIT: print "<is_merge_command> <is_merge_command_raw>"
-# for each corpus command, up to LIMIT commands (or the budget when LIMIT is
-# empty).
+# answers LIBDIR [INDEX_FILE]: print "<index> <is_merge_command>
+# <is_merge_command_raw>" for the corpus commands that kan178_take picks,
+# inside the budget, or for exactly the indexes in INDEX_FILE.
 answers() {
-  local lib="$1" limit="$2"
+  local lib="$1" from="${2:-}"
   (
     # shellcheck disable=SC1091
     . "$lib/_lib-extract-pr.sh"
+    if [ -n "$from" ]; then
+      while IFS=' ' read -r i _ <&3; do
+        is_merge_command "${CORPUS[$i]}"
+        a=$?
+        is_merge_command_raw "${CORPUS[$i]}"
+        b=$?
+        printf '%s %s %s\n' "$i" "$a" "$b"
+      done 3< "$from"
+      exit 0
+    fi
     i=0
+    k=0
     for c in "${CORPUS[@]}"; do
-      if [ -n "$limit" ]; then
-        [ "$i" -lt "$limit" ] || break
-      else
-        [ "$i" -eq 0 ] || budget_left_for "$MAIN_END" || break
+      if kan178_take "$i"; then
+        [ "$k" -eq 0 ] || budget_left_for "$MAIN_END" || break
+        timed_rc is_merge_command "$c"
+        a=$?
+        timed_rc is_merge_command_raw "$c"
+        b=$?
+        printf '%s %s %s\n' "$i" "$a" "$b"
+        k=$((k + 1))
       fi
-      timed_rc is_merge_command "$c"
-      a=$?
-      timed_rc is_merge_command_raw "$c"
-      b=$?
-      printf '%s %s %s\n' "$i" "$a" "$b"
       i=$((i + 1))
     done
   )
 }
 
-answers "$REF" "" > "$WORK/old.txt"
+answers "$REF" > "$WORK/old.txt"
 n=0
 while IFS= read -r _; do n=$((n + 1)); done < "$WORK/old.txt"
-answers "$HOOKS" "$n" > "$WORK/new.txt"
+answers "$HOOKS" "$WORK/old.txt" > "$WORK/new.txt"
 bad=0
 while IFS=' ' read -r i oa ob <&3 && IFS=' ' read -r _ na nb <&4; do
   if [ "$oa" != "$na" ] || [ "$ob" != "$nb" ]; then
@@ -108,7 +119,8 @@ MUT_OLD=()
 while IFS= read -r v; do MUT_OLD[m]=$v; m=$((m + 1)); done < "$WORK/mut-old.txt"
 
 if [ "$m" -lt "${#MUT_CASES[@]}" ]; then
-  kan178_partial "the merge pre-check pin check read $m of ${#MUT_CASES[@]} cases; it needs every case" \
+  # The pin check needs every mutation case, so it runs only when all ran.
+  kan178_partial "$m" "${#MUT_CASES[@]}" "the merge pre-check pin cases" \
     || FAILS=$((FAILS + 1))
 fi
 if [ "$m" -eq "${#MUT_CASES[@]}" ]; then

@@ -146,7 +146,7 @@ for c in "${GATE_CASES[@]}"; do
   d=$((SECONDS - t0)); [ "$d" -gt "$PER" ] && PER=$d
 done
 if [ "$compared" -lt "${#GATE_CASES[@]}" ]; then
-  kan178_partial "part 3 compared $compared of ${#GATE_CASES[@]} gate cases" || bad=$((bad + 1))
+  kan178_partial "$compared" "${#GATE_CASES[@]}" "part 3 gate cases" || bad=$((bad + 1))
 fi
 [ "$compared" -gt 0 ] || { echo "FAIL: part 3 compared no gate case" >&2; bad=$((bad + 1)); }
 kan178_report "path builtins" "$total" "$total" "$bad" || exit 1

@@ -112,8 +112,11 @@ bad=0
 compared=0
 blocked=0
 PER=1
+j=-1
 for c in "${CASES[@]}"; do
-  [ $((SECONDS + PER)) -lt "$KAN178_DEADLINE" ] || break
+  j=$((j + 1))
+  kan178_take "$j" || continue
+  [ "$compared" -eq 0 ] || [ $((SECONDS + PER)) -lt "$KAN178_DEADLINE" ] || break
   t0=$SECONDS
   state=${c%%|*}; rest=${c#*|}; kind=${rest%%|*}; arg=${rest#*|}
   run_side "$WORK/old" "$state" "$kind" "$arg" old

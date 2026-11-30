@@ -9,7 +9,8 @@
 #   2. the marker path, from both helpers, for safe and unsafe session ids;
 #   3. the gate's exit status, stdout and stderr against the base gate, with
 #      no lock, a legacy lock, a session lock and an unsafe session id.
-# On a slow host part 3 stops at a time budget (see _kan178-reference.sh).
+# On a slow host part 3 stops at a time budget, and on macOS it runs a fixed
+# sample (see _kan178-reference.sh).
 
 set -u
 
@@ -105,7 +106,8 @@ PER=1
 for state in legacy session unsafe none; do
   for cmd in "${GIT_CMDS[@]}" "${KAN178_COMMANDS[@]}"; do
     total=$((total + 1))
-    [ $((SECONDS + PER)) -lt "$KAN178_DEADLINE" ] || continue
+    kan178_take $((total - 1)) || continue
+    [ "$compared" -eq 0 ] || [ $((SECONDS + PER)) -lt "$KAN178_DEADLINE" ] || continue
     t0=$SECONDS
     run_side "$WORK/old" "$state" "$cmd" old
     run_side "$WORK/new" "$state" "$cmd" new

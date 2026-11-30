@@ -188,6 +188,6 @@ for mode in keep echo strict; do
 done
 
 if [ "$payloads_done" -lt $((2 * ${#PAYLOADS[@]})) ]; then
-  kan178_partial "compared $payloads_done of $((2 * ${#PAYLOADS[@]})) payload passes" || bad=$((bad + 1))
+  kan178_partial "$payloads_done" "$((2 * ${#PAYLOADS[@]}))" "the payload passes" || bad=$((bad + 1))
 fi
 kan178_report "hook input helpers" "$total" "$total" "$bad" || exit 1
