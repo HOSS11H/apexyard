@@ -332,8 +332,20 @@ _ratc_evaluate_target() {
   # see a leading slash in C:\..., so the old code joined that path onto
   # $PWD. Map it to /c/... first, with the transform of
   # _portfolio_canonicalize (#1018).
-  local _ratc_from_drive=0 _ratc_mapped=""
-  if [ -n "$FILE_PATH" ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
+  #
+  # In a Bash target a backslash is a shell escape, not a path separator:
+  # `C:/Use\rs/a.ts` writes C:/Users/a.ts. Mapping that backslash to `/`
+  # would judge a different path (Hakim, review round 1, A1). So a Bash
+  # target that holds a backslash keeps its base handling, in the path
+  # exemptions too (TICKET_PATH_MAP_DRIVE=0). Edit and Write paths always
+  # map, as the operator approved.
+  local _ratc_from_drive=0 _ratc_mapped="" _ratc_map_drive=1
+  if [ "$TOOL_NAME" = "Bash" ]; then
+    case "$FILE_PATH" in
+      *'\'*) _ratc_map_drive=0 ;;
+    esac
+  fi
+  if [ "$_ratc_map_drive" = 1 ] && [ -n "$FILE_PATH" ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
     _windows_path_to_posix_to _ratc_mapped "$FILE_PATH"
     if [ "$_ratc_mapped" != "$FILE_PATH" ]; then
       FILE_PATH="$_ratc_mapped"
@@ -441,7 +453,7 @@ _ratc_evaluate_target() {
   # through to the ticket gate; the bootstrap-skill exemption below covers
   # the legitimate use case (/setup writing to fork-root files via Bash).
   if [ -n "$FILE_PATH" ] && command -v ticket_path_is_meta_exempt >/dev/null 2>&1; then
-    if ticket_path_is_meta_exempt "$FILE_PATH"; then
+    if TICKET_PATH_MAP_DRIVE="$_ratc_map_drive" ticket_path_is_meta_exempt "$FILE_PATH"; then
       return 0
     fi
   elif [ -n "$FILE_PATH" ]; then

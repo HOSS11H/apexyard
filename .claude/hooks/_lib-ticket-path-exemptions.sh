@@ -71,7 +71,9 @@ _ticket_path_canonicalize_raw() {
   # test below does not see it, so the old code joined it onto $PWD and
   # .claude/ and docs/ never matched. _windows_path_to_posix_to lives in
   # _lib-path-resolve.sh, which both gates source first.
-  if declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
+  # A caller sets TICKET_PATH_MAP_DRIVE=0 for a Bash target that holds a
+  # backslash: there the backslash is a shell escape, not a separator.
+  if [ "${TICKET_PATH_MAP_DRIVE:-1}" = 1 ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
     _windows_path_to_posix_to p "$p"
   fi
 
