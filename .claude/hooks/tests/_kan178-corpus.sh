@@ -9,6 +9,7 @@
 #
 # This file defines arrays only. It is not a test (no test_ prefix).
 
+# shellcheck disable=SC2034  # used by the tests that source this file
 KAN178_COMMANDS=(
   # Read-only commands agents run most.
   'git status'
@@ -161,6 +162,7 @@ EOF"
 )
 
 # Merge-shaped and merge-adjacent commands for is_merge_command.
+# shellcheck disable=SC2034  # used by the tests that source this file
 KAN178_MERGE_COMMANDS=(
   'git status'
   'ls -la'

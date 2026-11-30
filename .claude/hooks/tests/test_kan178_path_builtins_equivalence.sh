@@ -49,6 +49,7 @@ PATHS=('/' '/a' '/a/' 'a' 'a/' 'a/b' 'a/b/' '/a/b/c' '/a/b/c/' '.' '..' '/..' 'a
 for p in "${PATHS[@]}"; do
   kan178_budget_ok || { echo "NOTE: part 1 stopped at the time budget."; break; }
   want=$(dirname "$p" 2>"$WORK/w.err"); want_err=$(cat "$WORK/w.err")
+  got=""
   _path_dirname_to got "$p" 2>"$WORK/g.err"; got_err=$(cat "$WORK/g.err")
   check "dirname $(printf '%q' "$p")" "$want" "$got"
   check "dirname stderr $(printf '%q' "$p")" "$want_err" "$got_err"

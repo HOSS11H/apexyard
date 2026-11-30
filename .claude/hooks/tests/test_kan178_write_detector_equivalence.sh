@@ -124,7 +124,7 @@ while IFS= read -r _; do n=$((n + 1)); done < "$WORK/old.txt"
   done
 ) > "$WORK/new.txt"
 bad=0
-while IFS=' ' read -r i old <&3 && IFS=' ' read -r j new <&4; do
+while IFS=' ' read -r i old <&3 && IFS=' ' read -r _ new <&4; do
   if [ "$old" != "$new" ]; then
     bad=$((bad + 1))
     echo "MISMATCH: base=$old current=$new for: $(printf '%q' "${KAN178_COMMANDS[$i]}")" >&2

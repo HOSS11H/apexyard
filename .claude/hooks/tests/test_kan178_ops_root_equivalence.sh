@@ -84,7 +84,7 @@ answer() {
       pin)
         printf '%s\n' "$3" > "$PINS/ops-root-kan178"
         cd "$F/plain" || exit 1
-        APEXYARD_OPS_PIN_DIR="$PINS" CLAUDE_CODE_SESSION_ID=kan178 APEXYARD_OPS_DISABLE_PIN= \
+        APEXYARD_OPS_PIN_DIR="$PINS" CLAUDE_CODE_SESSION_ID=kan178 APEXYARD_OPS_DISABLE_PIN='' \
           resolve_ops_root "$F/plain"
         ;;
     esac

@@ -82,7 +82,7 @@ n=0
 while IFS= read -r _; do n=$((n + 1)); done < "$WORK/old.txt"
 answers "$HOOKS" "$n" > "$WORK/new.txt"
 bad=0
-while IFS=' ' read -r i oa ob <&3 && IFS=' ' read -r j na nb <&4; do
+while IFS=' ' read -r i oa ob <&3 && IFS=' ' read -r _ na nb <&4; do
   if [ "$oa" != "$na" ] || [ "$ob" != "$nb" ]; then
     bad=$((bad + 1))
     echo "MISMATCH: base=$oa/$ob current=$na/$nb for: $(printf '%q' "${CORPUS[$i]}")" >&2

@@ -78,6 +78,7 @@ ref_transform() {
 }
 for p in 'C:\' 'C:/' 'Z:\a\b\c.txt' 'z:/a' 'C:\a/b\c' 'C:\a b\c d' 'C:/caf'$'\xc3\xa9''/x' \
          $'C:\\a\\b\n' $'C:/a\r\n' $'C:/a\r' 'C:\a\\b' 'C::/x' '1:/x' 'CC:/x' '/c/x' ''; do
+  got=""
   _windows_path_to_posix_to got "$p"
   check "transform $(printf '%q' "$p")" "$(ref_transform "$p")" "$got"
 done
