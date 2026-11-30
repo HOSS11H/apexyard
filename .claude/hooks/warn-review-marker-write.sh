@@ -332,6 +332,12 @@ case "$-" in *P*) HOOK_DIR="" ;; esac
 # gave. Without that file, read them as before.
 _RMW_HAVE_FIELDS=0
 if [ -n "$HOOK_DIR" ] && [ -r "$HOOK_DIR/_lib-hook-input.sh" ] && . "$HOOK_DIR/_lib-hook-input.sh"; then
+  # A preset flag or a broken file must not leave the gate without its
+  # payload reader: fail closed (KAN-178, review round 1).
+  if ! declare -F hook_read_stdin >/dev/null 2>&1 || ! declare -F hook_json_fields >/dev/null 2>&1; then
+    echo "BLOCKED: warn-review-marker-write.sh loaded _lib-hook-input.sh, but its functions are missing. It fails closed. Restore the file and retry." >&2
+    exit 2
+  fi
   hook_read_stdin INPUT
   hook_json_fields echo "$INPUT" \
     TOOL_NAME '.tool_name // empty' \

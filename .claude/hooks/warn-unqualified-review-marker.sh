@@ -83,7 +83,8 @@ esac
 # command below runs instead.
 case "$-" in *P*) _WUR_HOOK_DIR="" ;; esac
 _WUR_HAVE_INPUT_LIB=0
-if [ -n "$_WUR_HOOK_DIR" ] && [ -r "$_WUR_HOOK_DIR/_lib-hook-input.sh" ] && . "$_WUR_HOOK_DIR/_lib-hook-input.sh"; then
+if [ -n "$_WUR_HOOK_DIR" ] && [ -r "$_WUR_HOOK_DIR/_lib-hook-input.sh" ] && . "$_WUR_HOOK_DIR/_lib-hook-input.sh" \
+   && declare -F hook_read_stdin >/dev/null 2>&1 && declare -F hook_json_fields >/dev/null 2>&1; then
   _WUR_HAVE_INPUT_LIB=1
 fi
 

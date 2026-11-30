@@ -15,7 +15,15 @@ unset _hook_dir_src
 _have_hook_input=0
 if [ -r "$HOOK_DIR/_lib-hook-input.sh" ]; then
   # shellcheck source=/dev/null
-  . "$HOOK_DIR/_lib-hook-input.sh" && _have_hook_input=1
+  . "$HOOK_DIR/_lib-hook-input.sh" || true
+  # A dispatcher that cannot read its payload must not run zero gates and
+  # exit with some other code: Claude Code blocks only on exit 2.
+  if declare -F hook_read_stdin >/dev/null 2>&1 && declare -F hook_json_fields >/dev/null 2>&1; then
+    _have_hook_input=1
+  else
+    echo "BLOCKED: dispatcher loaded _lib-hook-input.sh, but hook_read_stdin or hook_json_fields is missing. It fails closed instead of running no gate. Restore the file and retry." >&2
+    exit 2
+  fi
 fi
 if [ "$_have_hook_input" -eq 1 ]; then
   hook_read_stdin INPUT

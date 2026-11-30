@@ -35,8 +35,14 @@
 #   Use it only for filters that print at most one value, for example
 #   `.tool_name // empty`.
 
-[ -n "${_LIB_HOOK_INPUT_SOURCED:-}" ] && return 0
-_LIB_HOOK_INPUT_SOURCED=1
+# Return early only when the functions really exist. A flag preset in the
+# environment must not leave a caller without them (review round 1, Hakim
+# A2 and Rex A3). The flag is set at the end of the file, after the
+# definitions.
+if [ -n "${_LIB_HOOK_INPUT_SOURCED:-}" ] && declare -F hook_read_stdin >/dev/null 2>&1 \
+   && declare -F hook_json_fields >/dev/null 2>&1; then
+  return 0
+fi
 
 _HIS_CHUNK=16384
 
@@ -204,3 +210,5 @@ hook_json_fields() {
   done
   return 0
 }
+
+_LIB_HOOK_INPUT_SOURCED=1
