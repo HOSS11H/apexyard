@@ -28,7 +28,7 @@ trap 'rm -rf "$WORK"' EXIT
 bad=0
 # Every part stops at the time budget, so the test stays under the suite's
 # 120 s cap on a slow host (see _kan178-reference.sh).
-: "${KAN178_EQ_BUDGET:=60}"
+: "${KAN178_EQ_BUDGET:=25}"
 kan178_budget_init
 total=0
 check() { # LABEL WANT GOT
@@ -132,7 +132,7 @@ G_ROOT=${G_OLD%/old}
 compared=0
 PER=1
 for c in "${GATE_CASES[@]}"; do
-  [ $((SECONDS + PER)) -lt "$KAN178_DEADLINE" ] || break
+  [ "$compared" -eq 0 ] || [ $((SECONDS + PER)) -lt "$KAN178_DEADLINE" ] || break
   t0=$SECONDS
   state=${c%%|*}; rel=${c#*|}
   run_gate "$WORK/old" "$state" "$rel" old
@@ -148,5 +148,5 @@ done
 if [ "$compared" -lt "${#GATE_CASES[@]}" ]; then
   echo "NOTE: part 3 compared $compared of ${#GATE_CASES[@]} gate cases inside the budget."
 fi
-[ "$compared" -gt 0 ] || ! kan178_budget_ok || { echo "FAIL: part 3 compared no gate case" >&2; bad=$((bad + 1)); }
+[ "$compared" -gt 0 ] || { echo "FAIL: part 3 compared no gate case" >&2; bad=$((bad + 1)); }
 kan178_report "path builtins" "$total" "$total" "$bad" || exit 1

@@ -145,7 +145,7 @@ skips=0
 PER=1
 for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
   total2=$((total2 + 1))
-  [ $((SECONDS + PER)) -lt "$half" ] || continue
+  [ "$done2" -eq 0 ] || [ $((SECONDS + PER)) -lt "$half" ] || continue
   t0=$SECONDS
   for gate in $GATES; do
     gate_may_act "$gate" "$cmd" "$SB_HOOKS" "$ROOT_P" && continue
@@ -159,7 +159,7 @@ for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
   done2=$((done2 + 1))
   d=$((SECONDS - t0)); [ "$d" -gt "$PER" ] && PER=$d
 done
-[ "$skips" -gt 0 ] || ! kan178_budget_ok || fail "part 2 skipped no gate, so it proved nothing"
+[ "$skips" -gt 0 ] || fail "part 2 skipped no gate, so it proved nothing"
 if [ "$done2" -lt "$total2" ]; then
   echo "NOTE: part 2 checked $done2 of $total2 commands inside the budget."
 fi
@@ -184,7 +184,7 @@ done3=0
 PER=1
 for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
   total3=$((total3 + 1))
-  [ $((SECONDS + PER)) -lt "$KAN178_DEADLINE" ] || continue
+  [ "$done3" -eq 0 ] || [ $((SECONDS + PER)) -lt "$KAN178_DEADLINE" ] || continue
   t0=$SECONDS
   dispatch "$SB_OLD" "$cmd" old
   dispatch "$SB" "$cmd" new
@@ -199,7 +199,7 @@ for cmd in "${EXTRA[@]}" "${KAN178_COMMANDS[@]}"; do
   done3=$((done3 + 1))
   d=$((SECONDS - t0)); [ "$d" -gt "$PER" ] && PER=$d
 done
-[ "$done3" -gt 0 ] || ! kan178_budget_ok || fail "part 3 compared no command"
+[ "$done3" -gt 0 ] || fail "part 3 compared no command"
 if [ "$done3" -lt "$total3" ]; then
   echo "NOTE: part 3 compared $done3 of $total3 commands inside the budget."
 fi

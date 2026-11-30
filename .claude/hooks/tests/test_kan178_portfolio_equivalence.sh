@@ -29,7 +29,7 @@ trap 'rm -rf "$WORK"' EXIT
 bad=0
 # Every part stops at the time budget, so the test stays under the suite's
 # 120 s cap on a slow host (see _kan178-reference.sh).
-: "${KAN178_EQ_BUDGET:=60}"
+: "${KAN178_EQ_BUDGET:=25}"
 kan178_budget_init
 total=0
 check() { # LABEL WANT GOT
@@ -72,7 +72,7 @@ helpers() { # LIBDIR
     done
   ) 2>&1
 }
-kan178_budget_ok && check "path helpers" "$(helpers "$REF")" "$(helpers "$HOOKS")"
+check "path helpers" "$(helpers "$REF")" "$(helpers "$HOOKS")"
 
 # --- 3. check-portfolio-config.sh against the base -------------------------------------
 make_fork() { # DIR HOOKSRC CONFIG
@@ -105,7 +105,7 @@ CONFIGS=(
 n=0
 compared=0
 for cfg in "${CONFIGS[@]}"; do
-  kan178_budget_ok || { echo "NOTE: part 3 stopped at the time budget."; break; }
+  [ "$compared" -eq 0 ] || kan178_budget_ok || { echo "NOTE: part 3 stopped at the time budget."; break; }
   n=$((n + 1))
   for side in old new; do
     src=$HOOKS; [ "$side" = old ] && src=$REF
@@ -127,5 +127,5 @@ for cfg in "${CONFIGS[@]}"; do
   done
   compared=$((compared + 1))
 done
-[ "$compared" -gt 0 ] || ! kan178_budget_ok || { echo "FAIL: part 3 compared no config" >&2; bad=$((bad + 1)); }
+[ "$compared" -gt 0 ] || { echo "FAIL: part 3 compared no config" >&2; bad=$((bad + 1)); }
 kan178_report "portfolio helpers" "$total" "$total" "$bad" || exit 1

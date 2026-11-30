@@ -157,7 +157,7 @@ if [ -n "$DF_NEW" ]; then
     'worktree source|/.claude/worktrees/feat/src/a.ts|0'
   )
   for c in "${CASES[@]}"; do
-    kan178_budget_ok || { echo "NOTE: part C stopped at the time budget."; break; }
+    [ "${n_c:-0}" -eq 0 ] || kan178_budget_ok || { echo "NOTE: part C stopped at the time budget."; break; }; n_c=$(( ${n_c:-0} + 1 ))
     label=${c%%|*}; rest=${c#*|}; rel=${rest%|*}; blocked=${rest##*|}
     case "$rel" in
       '\'*) d_old="$(backslash "$DF_OLD")$rel"; d_new="$(backslash "$DF_NEW")$rel"; posix_rel=$(printf '%s' "$rel" | tr '\\' '/') ;;
@@ -222,7 +222,7 @@ fi
 # Every POSIX payload keeps its verdict.
 for rel in /.claude/project-config.json /docs/guide.md /README.md /src/app.ts /src/new/a.ts \
            /docs/../src/app.ts /.claude/worktrees/feat/src/a.ts; do
-  kan178_budget_ok || { echo "NOTE: the POSIX control cases stopped at the time budget."; break; }
+  [ "${n_p:-0}" -eq 0 ] || kan178_budget_ok || { echo "NOTE: the POSIX control cases stopped at the time budget."; break; }; n_p=$(( ${n_p:-0} + 1 ))
   check "gate posix unchanged: $rel" "$(rc_of "$WORK/old" "$WORK/old$rel")" "$(rc_of "$WORK/new" "$WORK/new$rel")"
 done
 

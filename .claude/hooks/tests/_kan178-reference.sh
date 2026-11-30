@@ -12,10 +12,12 @@
 #   clone. A test must fail then, never pass without comparing.
 #
 # kan178_budget_init / kan178_budget_ok
-#   A time budget of KAN178_EQ_BUDGET seconds (default 90). A slow host, such
-#   as Git for Windows, compares a prefix of a corpus inside the test runner's
-#   120-second cap. A fast host compares the whole corpus. Each test prints
-#   how many cases it compared. A test that compares no case fails.
+#   A time budget of KAN178_EQ_BUDGET seconds (default 90; some tests set 60).
+#   On CI (CI or GITHUB_ACTIONS set) there is no budget: every case runs. A
+#   local run on a slow host, such as Git for Windows, compares a prefix of a
+#   corpus inside the test runner's 120-second cap. Each part of a test runs
+#   at least one case, and each test prints how many cases it compared.
+#   A comparison that compared no case fails, on every host.
 #
 # This file defines functions only. It is not a test (no test_ prefix).
 
@@ -55,7 +57,11 @@ kan178_reference_dir() {
 }
 
 kan178_budget_init() {
-  KAN178_DEADLINE=$((SECONDS + ${KAN178_EQ_BUDGET:-90}))
+  if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+    KAN178_DEADLINE=$((SECONDS + 1000000000))
+  else
+    KAN178_DEADLINE=$((SECONDS + ${KAN178_EQ_BUDGET:-90}))
+  fi
 }
 
 kan178_budget_ok() {

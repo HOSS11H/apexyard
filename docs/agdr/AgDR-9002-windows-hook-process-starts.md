@@ -51,7 +51,7 @@ The rules for every fix:
 - L8b keeps upstream #1740's rule that a mapped path whose drive root does not exist cannot get the out-of-repository exemption, but applies it only to paths that came in with a drive letter. Upstream applies it to every `/x/...` path, which would also change verdicts for POSIX paths.
 - Git for Windows rewrites a `/tmp/...` argument to a native program such as `jq.exe` into `C:/...`. Tests that build payloads with `jq --arg` set `MSYS_NO_PATHCONV=1`, so they test the POSIX paths they name.
 - The `jq.exe` from winget writes CRLF line endings, also inside multi-line values. The merge gates then do not find the end of a heredoc and block a heredoc command on Windows. That false block predates KAN-178 and is not fixed here.
-- On Windows the equivalence tests stop at a time budget, so that each test stays under the 120 s cap of `bin/run-hook-tests.sh`. They print how many cases ran. On Linux and macOS CI every case runs.
+- On CI (`CI` or `GITHUB_ACTIONS` set) the equivalence tests have no time budget, so every case runs on the Linux and macOS legs. A local run on Windows stops each part at a time budget, after at least one case, so that each test stays under the 120 s cap of `bin/run-hook-tests.sh`; it prints how many cases ran. A comparison that compared no case fails on every host.
 - Report the fixes upstream after the sync (KAN-212), as the ticket's acceptance criteria ask.
 
 ## Artifacts
