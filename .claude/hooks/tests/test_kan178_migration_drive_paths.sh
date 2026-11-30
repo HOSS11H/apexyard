@@ -90,6 +90,8 @@ CASES=(
 for c in "${CASES[@]}"; do
   kan178_budget_ok || { echo "NOTE: stopped at the time budget."; break; }
   IFS='|' read -r label kind spell rel want <<<"$c"
+  rc_old=""
+  rc_new=""
   for side in old new; do
     d=$D_OLD; [ "$side" = new ] && d=$D_NEW
     case "$spell" in
@@ -102,12 +104,11 @@ for c in "${CASES[@]}"; do
       edit) arg=$p ;;
       bash) arg="echo x > $p" ;;
     esac
-    eval "rc_$side=\$(rc_of \"\$WORK/\$side\" \"\$kind\" \"\$arg\")"
+    rc=$(rc_of "$WORK/$side" "$kind" "$arg")
+    if [ "$side" = old ]; then rc_old=$rc; else rc_new=$rc; fi
   done
-  # shellcheck disable=SC2154  # rc_old and rc_new are set by the eval above
   [ "$want" = base ] && want=$rc_old
   check "$label" "$want" "$rc_new"
-  # shellcheck disable=SC2154
   [ "$rc_old" != "$rc_new" ] && echo "CHANGED [$label]: base=$rc_old current=$rc_new"
   compared=$((compared + 1))
 done

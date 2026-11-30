@@ -193,6 +193,9 @@ if declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
       case "$_tgt" in
         *'\'*) ;;
         ?*)
+          # _windows_path_to_posix_to assigns _rmt_mapped on every path. The
+          # preset only makes that visible to ShellCheck (SC2154).
+          _rmt_mapped=$_tgt
           _windows_path_to_posix_to _rmt_mapped "$_tgt"
           if [ "$_rmt_mapped" != "$_tgt" ]; then
             _tgt=$_rmt_mapped
@@ -204,6 +207,7 @@ if declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
     done <<< "$BASH_TARGETS"
     [ "$_RMT_FROM_DRIVE" = 1 ] && BASH_TARGETS=${_rmt_mapped_targets%$'\n'}
   elif [ -n "$FILE_PATH" ]; then
+    _rmt_mapped=$FILE_PATH
     _windows_path_to_posix_to _rmt_mapped "$FILE_PATH"
     if [ "$_rmt_mapped" != "$FILE_PATH" ]; then
       FILE_PATH=$_rmt_mapped
