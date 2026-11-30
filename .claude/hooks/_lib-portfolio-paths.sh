@@ -115,22 +115,28 @@ _portfolio_basename_to() {
   fi
 }
 
-_portfolio_lower_to() {
-  local __plw_s="$2" __plw_loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
-  case "$__plw_loc" in
-    ''|C|POSIX|C.*|en_*) ;;
-    *)
-      printf -v "$1" '%s' "$(printf '%s' "$__plw_s" | tr '[:upper:]' '[:lower:]')"
-      return 0
-      ;;
-  esac
+# _portfolio_printable_ascii STRING: 0 when every byte is printable ASCII.
+# The C locale applies only inside this function.
+_portfolio_printable_ascii() {
   local LC_ALL=C
-  case "$__plw_s" in
-    *[!\ -~]*)
-      printf -v "$1" '%s' "$(printf '%s' "$__plw_s" | tr '[:upper:]' '[:lower:]')"
-      return 0
-      ;;
+  case "$1" in
+    *[!\ -~]*) return 1 ;;
   esac
+  return 0
+}
+
+_portfolio_lower_to() {
+  local __plw_s="$2" __plw_loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" __plw_fast=1
+  case "$__plw_loc" in
+    ''|C|POSIX|C.*|en_*) _portfolio_printable_ascii "$__plw_s" || __plw_fast=0 ;;
+    *) __plw_fast=0 ;;
+  esac
+  if [ "$__plw_fast" -eq 0 ]; then
+    # The base command, in the caller's own locale: BSD tr folds accented
+    # capitals (CAFÉ to café, İ to i) only in a UTF-8 locale.
+    printf -v "$1" '%s' "$(printf '%s' "$__plw_s" | tr '[:upper:]' '[:lower:]')"
+    return 0
+  fi
   __plw_s=${__plw_s//A/a}; __plw_s=${__plw_s//B/b}; __plw_s=${__plw_s//C/c}
   __plw_s=${__plw_s//D/d}; __plw_s=${__plw_s//E/e}; __plw_s=${__plw_s//F/f}
   __plw_s=${__plw_s//G/g}; __plw_s=${__plw_s//H/h}; __plw_s=${__plw_s//I/i}

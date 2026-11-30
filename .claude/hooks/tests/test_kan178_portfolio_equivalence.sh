@@ -45,7 +45,7 @@ REF="$WORK/ref/.claude/hooks"
 # --- 1. case folding --------------------------------------------------------------
 for loc in '' C en_US.UTF-8 tr_TR.UTF-8; do
   kan178_budget_ok || { echo "NOTE: part 1 stopped at the time budget."; break; }
-  for s in '/C/Users/Hossa/Repo' 'abc' 'ABC-xyz_09.~' 'I i İ ı' 'CAFÉ' $'A\tB' $'AB\n' $'AB\r' '' 'Z'; do
+  for s in '/C/Users/Hossa/Repo' 'abc' 'ABC-xyz_09.~' 'I i İ ı' 'CAFÉ' 'İ' 'Café/ÉTÉ' $'A\tB' $'AB\n' $'AB\r' '' 'Z'; do
     want=$(LC_ALL=$loc bash -c 'printf "%s" "$1" | tr "[:upper:]" "[:lower:]"' _ "$s" 2>/dev/null)
     got=$(LC_ALL=$loc bash -c '. "$1"; _portfolio_lower_to v "$2"; printf "%s" "$v"' _ "$HOOKS/_lib-portfolio-paths.sh" "$s" 2>/dev/null)
     check "lower [$loc] $(printf '%q' "$s")" "$want" "$got"
