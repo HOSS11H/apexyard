@@ -31,12 +31,16 @@ category: patterns
 
 ## Decision
 
-Chosen: **(c) local fixes first, with #1615 ported by hand**, because only the local fixes reach the measured costs, and a differential test can prove each one keeps its verdicts.
+Chosen: **(c) local fixes first, with #1615 ported by hand**. There are two reasons. Only the local fixes reach the measured costs. A differential test can prove that each fix keeps its verdicts.
 
 The rules for every fix:
 
-- A pre-check returns "cannot act" only when a literal that every matching path needs is absent from the raw command. The scans see the raw text or a view that only blanks bytes, so a literal missing from the raw text is missing from every view. A backslash disables a word rule, because a scrub can blank an escaped byte.
-- A builtin replaces a process only where it gives the same value. Where that is not certain (a carriage return before a removed newline, a NUL byte, a payload longer than one read chunk, echo with `xpg_echo` on), the code runs the old command.
+- A pre-check returns "cannot act" only when a literal that every matching path needs is absent from the raw command. The scans see the raw text or a view that only blanks bytes. So a literal missing from the raw text is missing from every view. A backslash disables a word rule, because a scrub can blank an escaped byte.
+- A builtin replaces a process only where it gives the same value. Where that is not certain, the code runs the old command. The uncertain cases are:
+  - a carriage return before a removed newline
+  - a NUL byte
+  - a payload longer than one read chunk
+  - echo with `xpg_echo` on
 - Each fix has a test that compares its answers with the files at the KAN-178 base commit (`e5e9fef2`), extracted with `git archive`. Mutation checks remove each pre-check literal in turn and expect an answer to change.
 
 ## Consequences
@@ -57,8 +61,8 @@ The rules for every fix:
 - The `jq.exe` from winget writes CRLF line endings, also inside multi-line values. The merge gates then do not find the end of a heredoc and block a heredoc command on Windows. That false block predates KAN-178 and is not fixed here.
 - The equivalence tests have three run modes (operator decision on KAN-178: all cases on Linux, a sample on macOS):
   - On the Linux legs (`CI` or `GITHUB_ACTIONS` set, not macOS), every case runs, with no time budget. A part that ran fewer cases than its total fails.
-  - On macOS (bash's `OSTYPE` starts with `darwin`), each part runs a fixed sample: its first 4 cases and every 8th case (every 16th in the gate-skip shards). A part that ran fewer cases than its sample fails. This keeps the macOS leg inside its 30-minute job limit. No workflow file changes.
-  - A local run on Windows stops each part at a time budget, after at least one case, to stay near the 120 s cap of `bin/run-hook-tests.sh`.
+  - On macOS, bash's `OSTYPE` starts with `darwin`. There each part runs a fixed sample: its first 4 cases and every 8th case. The gate-skip shards take every 16th case. A part that ran fewer cases than its sample fails. This keeps the macOS leg inside its 30-minute job limit. No workflow file changes.
+  - A local run on Windows stops each part at a time budget, after at least one case. The budget keeps each test near the 120 s cap of `bin/run-hook-tests.sh`.
   - Every test prints how many cases ran. A comparison that compared no case fails in every mode.
 - The gate-skip test takes about 145 s on Linux, over the 120 s cap per file. It runs as four shard files over one shared body (`_kan178-gate-skip.sh`). The shards together compare the same 138 commands as the single file did.
 - `gate_may_act` and the write pre-checks copy literals from other files. Each gate with a literal list repeats it on a `gate_may_act literals:` line beside its first test. `test_kan178_prefilter_drift.sh` fails when such a line and `gate_may_act` differ. It also fails when a matcher in `bash_command_appears_to_write` has no case that the pre-checks let through.
