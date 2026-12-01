@@ -151,6 +151,33 @@ _windows_path_to_posix() {
   _windows_path_to_posix_to __wpp_out "$1"
   printf '%s' "$__wpp_out"
 }
+
+# _bash_drive_word_is_plain WORD COMMAND (KAN-178, Hakim review round 2,
+# R2-A1). 0 when the Bash write target WORD, as the target extractor took it
+# from COMMAND, is the path that Bash writes. Only then may a gate judge a
+# drive-letter WORD as its /c/... form (L8b).
+#
+# Bash removes quotes, and expands variables, command substitutions, globs
+# and braces, before it opens the file. The extractor returns the word as
+# typed, without one quote at each end, and it stops at a space. So WORD is
+# plain only when both of these hold:
+#   - each byte is a letter, a digit, one of . _ / : @ % + = , ~ -, or a
+#     byte of 0x80 or above (bash syntax uses no such byte);
+#   - COMMAND has no quote right before or right after WORD.
+# The safe bytes are listed by name, with no range, so no locale collation
+# can change the list. A gate keeps its base handling for any other word.
+_bash_drive_word_is_plain() {
+  local LC_ALL=C __pbw_w="$1" __pbw_rest
+  local __pbw_safe='[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/:@%+=,~-]'
+  __pbw_rest=${__pbw_w//$__pbw_safe/}
+  case "$__pbw_rest" in
+    *[[:print:][:cntrl:]]*) return 1 ;;
+  esac
+  case "${2-}" in
+    *[\"\']"$__pbw_w"*|*"$__pbw_w"[\"\']*) return 1 ;;
+  esac
+  return 0
+}
 # Resolve directory links in PATH without depending on GNU coreutils.
 # Walk up to the nearest existing ancestor, physically resolve its directory
 # (`pwd -P` follows links), then append the remaining tail literally.

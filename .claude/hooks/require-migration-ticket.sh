@@ -87,12 +87,14 @@ fi
 # worktree prefix under the main clone.
 _rmt_is_meta_exempt() {
   if command -v ticket_path_is_meta_exempt >/dev/null 2>&1; then
-    # A Bash target with a backslash keeps its base handling (KAN-178).
+    # A Bash target that Bash would change before the write keeps its base
+    # handling (KAN-178, see _bash_drive_word_is_plain).
     local map=1
     if [ "${TOOL_NAME:-}" = "Bash" ]; then
-      case "$1" in
-        *'\'*) map=0 ;;
-      esac
+      if ! declare -F _bash_drive_word_is_plain >/dev/null 2>&1 \
+         || ! _bash_drive_word_is_plain "$1" "${COMMAND:-}"; then
+        map=0
+      fi
     fi
     TICKET_PATH_MAP_DRIVE="$map" ticket_path_is_meta_exempt "$1" migration
     return $?
@@ -183,26 +185,25 @@ fi
 # KAN-178 (operator decision, KAN-178 comment 13150): a drive-letter path
 # (C:\... or C:/...) is absolute. Map it to /c/... with the L8b transform,
 # so the migration patterns, which need `/`, see it as on Linux. A Bash
-# target that holds a backslash is not mapped: there the backslash is a
-# shell escape, not a separator (see require-active-ticket.sh).
+# target maps only when Bash writes it as typed (_bash_drive_word_is_plain,
+# see require-active-ticket.sh). A backslash, a quote, a `$`, a glob and the
+# like keep the base handling.
 _RMT_FROM_DRIVE=0
 if declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
   if [ "$TOOL_NAME" = "Bash" ]; then
     _rmt_mapped_targets=""
     while IFS= read -r _tgt; do
-      case "$_tgt" in
-        *'\'*) ;;
-        ?*)
-          # _windows_path_to_posix_to assigns _rmt_mapped on every path. The
-          # preset only makes that visible to ShellCheck (SC2154).
-          _rmt_mapped=$_tgt
-          _windows_path_to_posix_to _rmt_mapped "$_tgt"
-          if [ "$_rmt_mapped" != "$_tgt" ]; then
-            _tgt=$_rmt_mapped
-            _RMT_FROM_DRIVE=1
-          fi
-          ;;
-      esac
+      if [ -n "$_tgt" ] && declare -F _bash_drive_word_is_plain >/dev/null 2>&1 \
+         && _bash_drive_word_is_plain "$_tgt" "$COMMAND"; then
+        # _windows_path_to_posix_to assigns _rmt_mapped on every path. The
+        # preset only makes that visible to ShellCheck (SC2154).
+        _rmt_mapped=$_tgt
+        _windows_path_to_posix_to _rmt_mapped "$_tgt"
+        if [ "$_rmt_mapped" != "$_tgt" ]; then
+          _tgt=$_rmt_mapped
+          _RMT_FROM_DRIVE=1
+        fi
+      fi
       _rmt_mapped_targets="${_rmt_mapped_targets}${_tgt}"$'\n'
     done <<< "$BASH_TARGETS"
     [ "$_RMT_FROM_DRIVE" = 1 ] && BASH_TARGETS=${_rmt_mapped_targets%$'\n'}

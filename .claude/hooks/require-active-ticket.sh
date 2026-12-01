@@ -333,17 +333,20 @@ _ratc_evaluate_target() {
   # $PWD. Map it to /c/... first, with the transform of
   # _portfolio_canonicalize (#1018).
   #
-  # In a Bash target a backslash is a shell escape, not a path separator:
-  # `C:/Use\rs/a.ts` writes C:/Users/a.ts. Mapping that backslash to `/`
-  # would judge a different path (Hakim, review round 1, A1). So a Bash
-  # target that holds a backslash keeps its base handling, in the path
-  # exemptions too (TICKET_PATH_MAP_DRIVE=0). Edit and Write paths always
-  # map, as the operator approved.
+  # A Bash target is the word as typed, but Bash changes some words before
+  # it opens the file: `C:/Use\rs/a.ts` writes C:/Users/a.ts, and so do
+  # `C:/Use""rs/a.ts` and `C:/Users/$USERNAME/a.ts` (Hakim, review rounds 1
+  # and 2). Mapping such a word would judge a different path. So a Bash
+  # target maps only when _bash_drive_word_is_plain says Bash writes it as
+  # typed. Any other target keeps its base handling, in the path exemptions
+  # too (TICKET_PATH_MAP_DRIVE=0). Edit and Write paths always map, as the
+  # operator approved.
   local _ratc_from_drive=0 _ratc_mapped="" _ratc_map_drive=1
   if [ "$TOOL_NAME" = "Bash" ]; then
-    case "$FILE_PATH" in
-      *'\'*) _ratc_map_drive=0 ;;
-    esac
+    if ! declare -F _bash_drive_word_is_plain >/dev/null 2>&1 \
+       || ! _bash_drive_word_is_plain "$FILE_PATH" "${COMMAND:-}"; then
+      _ratc_map_drive=0
+    fi
   fi
   if [ "$_ratc_map_drive" = 1 ] && [ -n "$FILE_PATH" ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
     _windows_path_to_posix_to _ratc_mapped "$FILE_PATH"
