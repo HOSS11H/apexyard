@@ -58,7 +58,8 @@ GP_HEREDOC_PROBE
 # (every redirect form, including `<>` and `&>`), `--output` (git log/diff),
 # or one of the command words below. A backslash also counts, see the header.
 # test_kan178_prefilter_drift.sh checks that a test case of each matcher
-# passes this pre-check by a word, not by a `>` or a backslash.
+# passes this pre-check by a word, not by a `>` or a backslash. It also pins
+# _lib-detect-bash-write.sh, so a new word in a matcher fails it too.
 _GP_WRITE_ANYWHERE=('>' '\' '--output')
 _GP_WRITE_WORDS=(tee sed awk cp mv rm dd install tar curl wget sort yq python node ruby perl php go deno bun)
 
@@ -103,7 +104,9 @@ gate_bash_write_may_act() {
 #   Each gate with a literal list repeats it on a "gate_may_act literals:"
 #   line beside its first test. test_kan178_prefilter_drift.sh checks that
 #   the two lists match, and that a gate added to the case below is either
-#   one of those gates or one of the three write gates.
+#   one of those gates or one of the three write gates. It also pins the
+#   text of every gate listed below, so any edit to a gate fails it until
+#   someone checks this case and updates the pin.
 #   A backslash anywhere means "may act": a scan view can join a line
 #   continuation, and echo can expand an escape when xpg_echo is on.
 gate_may_act() {

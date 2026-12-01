@@ -24,6 +24,29 @@
 # Each matcher that _bdw_quoted_source_write calls must be in the chain. A
 # new matcher therefore needs a case, and that case fails here until
 # _GP_WRITE_WORDS and _BDW_ANY_MATCHER_PARTS cover it.
+#
+# Part 3, the pins (review round 2, Rex S1). Parts 1 and 2 cannot read the
+# patterns of a gate, and they miss a new word in an existing matcher. So
+# this part pins the exact text of each file whose behavior a pre-check
+# copies:
+#   - every gate in the gate_may_act case list;
+#   - _lib-detect-bash-write.sh, whose matchers the write pre-check covers;
+#   - _lib-command-scrub.sh, whose views must only blank or mask bytes.
+# A pin is the git blob id of the file with CR bytes removed. On a commit it
+# equals `git rev-parse HEAD:.claude/hooks/<file>`. Any edit to a pinned
+# file fails this test. Do this review, then update the pin:
+#   1. Read the change.
+#   2. For a gate with a literal list: check whether the gate can now block
+#      or warn on a command that holds none of its literals. If it can, add
+#      the literal to gate_may_act and to the gate's literals line.
+#   3. For a write gate: check that it still acts on a Bash command only
+#      when bash_command_appears_to_write reports a write.
+#   4. For _lib-detect-bash-write.sh: check that _GP_WRITE_WORDS and
+#      _BDW_ANY_MATCHER_PARTS still cover every matcher. A new word or part
+#      also needs a case in KAN178_WRITE_MUT_CASES.
+#   5. For _lib-command-scrub.sh: check that each view still only blanks or
+#      masks bytes of the raw command.
+#   6. Set the pin to the value that this test prints.
 
 set -u
 
@@ -318,8 +341,70 @@ while [ "$k" -lt "${#M_NAMES[@]}" ]; do
 done
 echo "part 2: checked ${#M_NAMES[@]} matcher(s) against ${NC} case(s)"
 
+# --- Part 3. The pins -------------------------------------------------------
+# FILE|PIN. See the header for the review that comes before a pin update.
+PINS=(
+  'block-privileged-escalation.sh|dc792d4ff440d25b500c211368f640d501364973'
+  'warn-isolated-build-risk.sh|6a584c8d679402f94c8813b7b4331a9c4d5432b0'
+  'block-ambient-tracker-repo.sh|234533a036e6209b4ee434328c772bc9255a8bd4'
+  'require-orbit-slice-for-ticket.sh|d716fea3e3a1ebe1d90899c97539a8ac3489962e'
+  'require-active-ticket.sh|ae1a80f0b4364b4e13761bc9e1cb39f65c29f55a'
+  'require-migration-ticket.sh|f4ab841d43eebcd89413b1859466eafb83f4b9a7'
+  'warn-review-marker-write.sh|c4fa07f1166e4306450397b8881abfac858a2646'
+  'block-reviewer-repo-mutation.sh|26eaff8b794c6d5a68e098c63bed1f72d1a8ca4d'
+  '_lib-detect-bash-write.sh|91887bc13939dd6524823de5445e7b4487df92f1'
+  '_lib-command-scrub.sh|0aa7efb001ce56684c449836a3071e4b687141c1'
+)
+PIN_LIBS='_lib-detect-bash-write.sh|_lib-command-scrub.sh'
+
+# pin_of FILE: the git blob id of FILE with CR bytes removed.
+pin_of() {
+  tr -d '\r' < "$1" | git hash-object --stdin
+}
+
+PINNED="|"
+NEW_PINS=""
+for entry in "${PINS[@]}"; do
+  f=${entry%%|*}
+  want=${entry#*|}
+  PINNED="$PINNED$f|"
+  if [ ! -f "$HOOKS/$f" ]; then
+    fail "$f has a pin, but $HOOKS/$f does not exist"
+    continue
+  fi
+  got=$(pin_of "$HOOKS/$f")
+  if [ -z "$got" ]; then
+    fail "could not compute the pin of $f (git hash-object printed nothing)"
+    continue
+  fi
+  if [ "$got" != "$want" ]; then
+    fail "$f changed since its pin was set. Do the review in the header of this test, then set its pin to $got"
+    NEW_PINS="$NEW_PINS  '$f|$got'"$'\n'
+  fi
+done
+
+# Every gate in the gate_may_act case list needs a pin, and every pin names
+# such a gate or one of the two libraries.
+LISTED="|"
+for label in "${GATES[@]}"; do
+  IFS='|' read -r -a names <<< "$label"
+  for g in "${names[@]}"; do
+    LISTED="$LISTED$g|"
+    in_list "$PINNED" "$g" || fail "gate_may_act lists $g, but this test has no pin for it"
+  done
+done
+for entry in "${PINS[@]}"; do
+  f=${entry%%|*}
+  in_list "$PIN_LIBS" "$f" && continue
+  in_list "$LISTED" "$f" || fail "$f has a pin, but gate_may_act does not list it"
+done
+if [ -n "$NEW_PINS" ]; then
+  printf 'The changed files give these pins (use them only after the review):\n%s' "$NEW_PINS" >&2
+fi
+echo "part 3: checked ${#PINS[@]} pinned file(s)"
+
 if [ "$FAILS" -ne 0 ]; then
   echo "FAIL: pre-check drift test found $FAILS problem(s)" >&2
   exit 1
 fi
-echo "PASS: every pre-check list matches its gate or matcher"
+echo "PASS: every pre-check list matches its gate or matcher, and every pinned file matches its pin"

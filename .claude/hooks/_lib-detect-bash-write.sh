@@ -953,6 +953,8 @@ bash_command_appears_to_write() {
   # Keep _BDW_ANY_MATCHER_PARTS, and _GP_WRITE_WORDS in _lib-gate-prefilter.sh,
   # in step with this list. test_kan178_prefilter_drift.sh fails when a
   # matcher here has no test case that it matches and both pre-checks pass.
+  # It also pins this file: any edit here fails it until someone checks the
+  # pre-check lists and updates the pin.
   _bdw_any_matcher_may_match "$cmd" || return 1
   _bdw_match_tee             "$cmd" && return 0
   _bdw_match_sed_inplace     "$cmd" && return 0
