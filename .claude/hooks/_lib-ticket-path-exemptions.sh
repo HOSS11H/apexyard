@@ -71,9 +71,12 @@ _ticket_path_canonicalize_raw() {
   # test below does not see it, so the old code joined it onto $PWD and
   # .claude/ and docs/ never matched. _windows_path_to_posix_to lives in
   # _lib-path-resolve.sh, which both gates source first.
-  # A caller sets TICKET_PATH_MAP_DRIVE=0 for a Bash target that holds a
-  # backslash: there the backslash is a shell escape, not a separator.
-  if [ "${TICKET_PATH_MAP_DRIVE:-1}" = 1 ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
+  # A caller sets TICKET_PATH_MAP_DRIVE=0 for a Bash target that Bash would
+  # change before the write, such as one with a backslash or a quote. A path
+  # with a `..` segment is never mapped (_path_has_dotdot_segment): it keeps
+  # its base handling, whoever calls.
+  if [ "${TICKET_PATH_MAP_DRIVE:-1}" = 1 ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1 \
+     && declare -F _path_has_dotdot_segment >/dev/null 2>&1 && ! _path_has_dotdot_segment "$p"; then
     _windows_path_to_posix_to p "$p"
   fi
 

@@ -152,6 +152,21 @@ _windows_path_to_posix() {
   printf '%s' "$__wpp_out"
 }
 
+# _path_has_dotdot_segment PATH (KAN-178, operator decision after review
+# round 2). 0 when PATH has a `..` segment, with / or \ as the separator:
+# /../, \..\, or a `..` at either end. A name such as a..b is not a
+# segment. The gates do not map a drive-letter path that has one, for any
+# tool. On Windows `C:/missing/../x` reaches x, but the /c/... form of it
+# hides x behind a missing directory. Such a path keeps its base verdict.
+# KAN-213 tracks the same gap in the POSIX spelling, which the base has too.
+_path_has_dotdot_segment() {
+  local __pds_p="/${1//\\//}/"
+  case "$__pds_p" in
+    */../*) return 0 ;;
+  esac
+  return 1
+}
+
 # _bash_drive_word_is_plain WORD COMMAND (KAN-178, Hakim review round 2,
 # R2-A1). 0 when the Bash write target WORD, as the target extractor took it
 # from COMMAND, is the path that Bash writes. Only then may a gate judge a
