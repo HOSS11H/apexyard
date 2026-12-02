@@ -96,9 +96,10 @@ _rmt_is_meta_exempt() {
         map=0
       fi
     fi
-    # A path with a `..` segment keeps its base handling for every tool.
-    if ! declare -F _path_has_dotdot_segment >/dev/null 2>&1 \
-       || _path_has_dotdot_segment "$1"; then
+    # A path that Windows can read as another path, such as one with a `..`
+    # segment, keeps its base handling for every tool.
+    if ! declare -F _drive_path_is_ambiguous >/dev/null 2>&1 \
+       || _drive_path_is_ambiguous "$1"; then
       map=0
     fi
     TICKET_PATH_MAP_DRIVE="$map" ticket_path_is_meta_exempt "$1" migration
@@ -192,15 +193,17 @@ fi
 # so the migration patterns, which need `/`, see it as on Linux. A Bash
 # target maps only when Bash writes it as typed (_bash_drive_word_is_plain,
 # see require-active-ticket.sh). A backslash, a quote, a `$`, a glob and the
-# like keep the base handling. So does a path with a `..` segment, for every
-# tool (operator decision; see _path_has_dotdot_segment).
+# like keep the base handling. So does a path that Windows can read as
+# another path, such as one with a `..` segment, a segment that ends in a
+# dot, or a stream suffix, for every tool (operator decision; see
+# _drive_path_is_ambiguous).
 _RMT_FROM_DRIVE=0
-if declare -F _windows_path_to_posix_to >/dev/null 2>&1 && declare -F _path_has_dotdot_segment >/dev/null 2>&1; then
+if declare -F _windows_path_to_posix_to >/dev/null 2>&1 && declare -F _drive_path_is_ambiguous >/dev/null 2>&1; then
   if [ "$TOOL_NAME" = "Bash" ]; then
     _rmt_mapped_targets=""
     while IFS= read -r _tgt; do
       if [ -n "$_tgt" ] && declare -F _bash_drive_word_is_plain >/dev/null 2>&1 \
-         && _bash_drive_word_is_plain "$_tgt" "$COMMAND" && ! _path_has_dotdot_segment "$_tgt"; then
+         && _bash_drive_word_is_plain "$_tgt" "$COMMAND" && ! _drive_path_is_ambiguous "$_tgt"; then
         # _windows_path_to_posix_to assigns _rmt_mapped on every path. The
         # preset only makes that visible to ShellCheck (SC2154).
         _rmt_mapped=$_tgt
@@ -213,7 +216,7 @@ if declare -F _windows_path_to_posix_to >/dev/null 2>&1 && declare -F _path_has_
       _rmt_mapped_targets="${_rmt_mapped_targets}${_tgt}"$'\n'
     done <<< "$BASH_TARGETS"
     [ "$_RMT_FROM_DRIVE" = 1 ] && BASH_TARGETS=${_rmt_mapped_targets%$'\n'}
-  elif [ -n "$FILE_PATH" ] && ! _path_has_dotdot_segment "$FILE_PATH"; then
+  elif [ -n "$FILE_PATH" ] && ! _drive_path_is_ambiguous "$FILE_PATH"; then
     _rmt_mapped=$FILE_PATH
     _windows_path_to_posix_to _rmt_mapped "$FILE_PATH"
     if [ "$_rmt_mapped" != "$FILE_PATH" ]; then

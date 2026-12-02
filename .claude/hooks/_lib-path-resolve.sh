@@ -152,17 +152,28 @@ _windows_path_to_posix() {
   printf '%s' "$__wpp_out"
 }
 
-# _path_has_dotdot_segment PATH (KAN-178, operator decision after review
-# round 2). 0 when PATH has a `..` segment, with / or \ as the separator:
-# /../, \..\, or a `..` at either end. A name such as a..b is not a
-# segment. The gates do not map a drive-letter path that has one, for any
-# tool. On Windows `C:/missing/../x` reaches x, but the /c/... form of it
-# hides x behind a missing directory. Such a path keeps its base verdict.
-# KAN-213 tracks the same gap in the POSIX spelling, which the base has too.
-_path_has_dotdot_segment() {
-  local __pds_p="/${1//\\//}/"
-  case "$__pds_p" in
-    */../*) return 0 ;;
+# _drive_path_is_ambiguous PATH (KAN-178, operator decision after review
+# round 2, widened for Hakim's review round 3, R3-A1). 0 when native Windows
+# can read PATH as a different path than its /c/... form names. The gates
+# do not map such a drive-letter path, for any tool, so it keeps its base
+# verdict. The separator is / or \. PATH is ambiguous when:
+#   - a segment ends in a dot and is not `.` itself. This covers `..`: on
+#     Windows `C:/missing/../x` reaches x, but its /c/... form hides x
+#     behind a missing directory. Windows also drops a trailing dot, so
+#     `C:/repo./src/a.ts` writes C:/repo/src/a.ts, and Git Bash finds no
+#     /c/repo. directory.
+#   - it holds a colon after the drive colon. That is NTFS stream syntax:
+#     `C:/repo::$INDEX_ALLOCATION/src/a.ts` also writes C:/repo/src/a.ts.
+# A name such as a.b, a..b or .github and a `.` segment are not ambiguous.
+# KAN-213 tracks the same spellings in the POSIX form, which the base
+# allows too.
+_drive_path_is_ambiguous() {
+  local __dpa_p="/${1//\\//}/"
+  case "$__dpa_p" in
+    *[!/]./*) return 0 ;;
+  esac
+  case "${1:2}" in
+    *:*) return 0 ;;
   esac
   return 1
 }

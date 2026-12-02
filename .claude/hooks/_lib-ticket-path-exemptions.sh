@@ -73,10 +73,11 @@ _ticket_path_canonicalize_raw() {
   # _lib-path-resolve.sh, which both gates source first.
   # A caller sets TICKET_PATH_MAP_DRIVE=0 for a Bash target that Bash would
   # change before the write, such as one with a backslash or a quote. A path
-  # with a `..` segment is never mapped (_path_has_dotdot_segment): it keeps
-  # its base handling, whoever calls.
+  # that Windows can read as another path, such as one with a `..` segment,
+  # is never mapped (_drive_path_is_ambiguous): it keeps its base handling,
+  # whoever calls.
   if [ "${TICKET_PATH_MAP_DRIVE:-1}" = 1 ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1 \
-     && declare -F _path_has_dotdot_segment >/dev/null 2>&1 && ! _path_has_dotdot_segment "$p"; then
+     && declare -F _drive_path_is_ambiguous >/dev/null 2>&1 && ! _drive_path_is_ambiguous "$p"; then
     _windows_path_to_posix_to p "$p"
   fi
 

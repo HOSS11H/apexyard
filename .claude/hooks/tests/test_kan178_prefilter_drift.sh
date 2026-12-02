@@ -31,10 +31,16 @@
 # copies:
 #   - every gate in the gate_may_act case list;
 #   - _lib-detect-bash-write.sh, whose matchers the write pre-check covers;
-#   - _lib-command-scrub.sh, whose views must only blank or mask bytes.
+#   - _lib-command-scrub.sh, whose views must only blank or mask bytes;
+#   - _lib-gate-prefilter.sh, which holds the pre-check lists (Hakim, review
+#     round 3);
+#   - dispatch-bash.sh, which skips a gate when its pre-check says so.
 # A pin is the git blob id of the file with CR bytes removed. On a commit it
 # equals `git rev-parse HEAD:.claude/hooks/<file>`. Any edit to a pinned
-# file fails this test. Do this review, then update the pin:
+# file fails this test. A pin makes a silent gate skip visible in review. It
+# does not make one impossible: this test prints the new pin, so the
+# reviewer of the change must check the pre-check lists before the pin is
+# updated. Do this review, then update the pin:
 #   1. Read the change.
 #   2. For a gate with a literal list: check whether the gate can now block
 #      or warn on a command that holds none of its literals. If it can, add
@@ -46,7 +52,13 @@
 #      also needs a case in KAN178_WRITE_MUT_CASES.
 #   5. For _lib-command-scrub.sh: check that each view still only blanks or
 #      masks bytes of the raw command.
-#   6. Set the pin to the value that this test prints.
+#   6. For _lib-gate-prefilter.sh: check that each pre-check answers "cannot
+#      act" only for a command on which its gate cannot block or warn. A
+#      changed list must still match its gate (parts 1 and 2).
+#   7. For dispatch-bash.sh: check that it skips a gate only when
+#      gate_may_act answers "cannot act", and that it still runs every gate
+#      when the pre-check file or function is missing.
+#   8. Set the pin to the value that this test prints.
 
 set -u
 
@@ -348,14 +360,17 @@ PINS=(
   'warn-isolated-build-risk.sh|6a584c8d679402f94c8813b7b4331a9c4d5432b0'
   'block-ambient-tracker-repo.sh|234533a036e6209b4ee434328c772bc9255a8bd4'
   'require-orbit-slice-for-ticket.sh|d716fea3e3a1ebe1d90899c97539a8ac3489962e'
-  'require-active-ticket.sh|84bdd865e3fb24058872b0644433a3120e15c5d1'
-  'require-migration-ticket.sh|6d3ca4e5791f391df3b43f9e467fde6dbedd7683'
+  'require-active-ticket.sh|2944bf836de7f2d3f1109d2f399de164de259daa'
+  'require-migration-ticket.sh|d60eb2c195a7c8ade562e78893a50c7e92963567'
   'warn-review-marker-write.sh|c4fa07f1166e4306450397b8881abfac858a2646'
   'block-reviewer-repo-mutation.sh|26eaff8b794c6d5a68e098c63bed1f72d1a8ca4d'
   '_lib-detect-bash-write.sh|91887bc13939dd6524823de5445e7b4487df92f1'
   '_lib-command-scrub.sh|0aa7efb001ce56684c449836a3071e4b687141c1'
+  '_lib-gate-prefilter.sh|2884bd3a20721524a9146706fcdbce328fa21d12'
+  'dispatch-bash.sh|9eec6eab71238029633a7add4dd5899584ec5669'
 )
-PIN_LIBS='_lib-detect-bash-write.sh|_lib-command-scrub.sh'
+# The pinned files that are not gates.
+PIN_LIBS='_lib-detect-bash-write.sh|_lib-command-scrub.sh|_lib-gate-prefilter.sh|dispatch-bash.sh'
 
 # pin_of FILE: the git blob id of FILE with CR bytes removed.
 pin_of() {
@@ -384,7 +399,7 @@ for entry in "${PINS[@]}"; do
 done
 
 # Every gate in the gate_may_act case list needs a pin, and every pin names
-# such a gate or one of the two libraries.
+# such a gate or one of the files in PIN_LIBS.
 LISTED="|"
 for label in "${GATES[@]}"; do
   IFS='|' read -r -a names <<< "$label"
