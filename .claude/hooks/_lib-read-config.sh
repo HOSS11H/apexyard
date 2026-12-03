@@ -42,7 +42,17 @@ if ! command -v _resolution_cache_current_fingerprint >/dev/null 2>&1; then
     _READ_CONFIG_RAW_BASH_SOURCE_0=""
   fi
   if [ -n "$_READ_CONFIG_RAW_BASH_SOURCE_0" ]; then
-    _read_config_lib_dir="$(cd "$(dirname "$_READ_CONFIG_RAW_BASH_SOURCE_0")" 2>/dev/null && pwd)"
+    # KAN-178 L5b: for a plain absolute path, ${path%/*} is the directory
+    # the old command prints. Any other path, and physical mode, runs it.
+    case "$_READ_CONFIG_RAW_BASH_SOURCE_0" in
+      */|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) _read_config_lib_dir="" ;;
+      /*/*) _read_config_lib_dir=${_READ_CONFIG_RAW_BASH_SOURCE_0%/*} ;;
+      *) _read_config_lib_dir="" ;;
+    esac
+    case "$-" in *P*) _read_config_lib_dir="" ;; esac
+    if [ -z "$_read_config_lib_dir" ] || [ ! -d "$_read_config_lib_dir" ] || [ ! -x "$_read_config_lib_dir" ]; then
+      _read_config_lib_dir="$(cd "$(dirname "$_READ_CONFIG_RAW_BASH_SOURCE_0")" 2>/dev/null && pwd)"
+    fi
     if [ -n "$_read_config_lib_dir" ] && [ -f "$_read_config_lib_dir/_lib-resolution-cache.sh" ]; then
       # shellcheck source=/dev/null
       . "$_read_config_lib_dir/_lib-resolution-cache.sh"
@@ -66,10 +76,19 @@ fi
 # no-op, and one that only shows up on whichever platform we didn't test.
 # A real CR byte is unambiguous on every implementation.
 # See me2resh/apexyard#1019.
-_CR=$(printf '\r')
+# KAN-178 L10: bash writes the byte with $'\r' and starts no subshell. Other
+# shells (this file must source under dash) keep printf.
+if [ -n "${BASH_VERSION:-}" ]; then
+  _CR=$'\r'
+else
+  _CR=$(printf '\r')
+fi
 _CONFIG_CACHE=""
 _CONFIG_WARNED_NO_JQ=""
 _CONFIG_ROOT_CACHE=""
+# Ported from upstream me2resh/apexyard#1615 (KAN-178): 1 when the root
+# lookup ran and found nothing, so an empty result is cached too.
+_CONFIG_ROOT_CACHE_SET=""
 
 # _config_repo_root: resolve the directory that holds .claude/project-config.*.
 #
@@ -91,7 +110,7 @@ _CONFIG_ROOT_CACHE=""
 # Result is cached per-process — the walk is cheap but called by every
 # config_get invocation, so caching matches the _CONFIG_CACHE pattern.
 _config_repo_root() {
-  if [ -n "$_CONFIG_ROOT_CACHE" ]; then
+  if [ -n "$_CONFIG_ROOT_CACHE" ] || [ "${_CONFIG_ROOT_CACHE_SET:-}" = 1 ]; then
     echo "$_CONFIG_ROOT_CACHE"
     return 0
   fi
@@ -125,7 +144,17 @@ _config_repo_root() {
   raw_bash_source_0="${BASH_SOURCE[0]:-}"
   local lib_dir=""
   if [ -n "$raw_bash_source_0" ]; then
-    candidate_dir="$(cd "$(dirname "$raw_bash_source_0")" 2>/dev/null && pwd)"
+    # KAN-178 L5b: the same value without a subshell for a plain absolute
+    # path (see the self-location note at the top of this file).
+    case "$raw_bash_source_0" in
+      */|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) candidate_dir="" ;;
+      /*/*) candidate_dir=${raw_bash_source_0%/*} ;;
+      *) candidate_dir="" ;;
+    esac
+    case "$-" in *P*) candidate_dir="" ;; esac
+    if [ -z "$candidate_dir" ] || [ ! -d "$candidate_dir" ] || [ ! -x "$candidate_dir" ]; then
+      candidate_dir="$(cd "$(dirname "$raw_bash_source_0")" 2>/dev/null && pwd)"
+    fi
     if [ -n "$candidate_dir" ] && [ -f "$candidate_dir/_lib-ops-root.sh" ]; then
       # shellcheck source=/dev/null
       . "$candidate_dir/_lib-ops-root.sh"
@@ -193,6 +222,49 @@ _config_overrides_file() {
   local root
   root=$(_config_repo_root)
   [ -n "$root" ] && echo "$root/.claude/project-config.json"
+}
+
+# KAN-178 L3: the same values as $(_config_repo_root), $(_config_defaults_file)
+# and $(_config_overrides_file), stored in the named variable. When the root
+# is cached in this shell, no subshell starts. Bash only (printf -v), so only
+# bash callers such as _lib-resolution-cache.sh use them.
+_config_root_to() {
+  if [ -n "$_CONFIG_ROOT_CACHE" ] || [ "${_CONFIG_ROOT_CACHE_SET:-}" = 1 ]; then
+    printf -v "$1" '%s' "$_CONFIG_ROOT_CACHE"
+  else
+    printf -v "$1" '%s' "$(_config_repo_root)"
+  fi
+}
+
+_config_defaults_file_to() {
+  local __cdf_root
+  _config_root_to __cdf_root
+  if [ -n "$__cdf_root" ]; then
+    printf -v "$1" '%s' "$__cdf_root/.claude/project-config.defaults.json"
+  else
+    printf -v "$1" '%s' ""
+  fi
+}
+
+_config_overrides_file_to() {
+  local __cof_root
+  _config_root_to __cof_root
+  if [ -n "$__cof_root" ]; then
+    printf -v "$1" '%s' "$__cof_root/.claude/project-config.json"
+  else
+    printf -v "$1" '%s' ""
+  fi
+}
+
+# config_prime_root: resolve the config root once in the CALLING shell, so
+# later config_get and portfolio_* calls, which run in $(...), reuse it
+# instead of each walking again. Call it only from a shell that does not
+# change directory afterwards: the root depends on the working directory.
+config_prime_root() {
+  if [ -z "$_CONFIG_ROOT_CACHE" ] && [ "${_CONFIG_ROOT_CACHE_SET:-}" != 1 ]; then
+    _CONFIG_ROOT_CACHE=$(_config_repo_root)
+    _CONFIG_ROOT_CACHE_SET=1
+  fi
 }
 
 # ------------------------------------------------------------------------------
@@ -284,6 +356,15 @@ _config_load() {
   fi
 
   local defaults overrides
+  # Ported from upstream me2resh/apexyard#1615 (KAN-178): keep one root
+  # lookup for this load, including its cache fingerprint. A local cache
+  # cannot outlive this load or follow a caller into another directory. The
+  # functions this load calls must not change directory.
+  local _CONFIG_ROOT_CACHE="$_CONFIG_ROOT_CACHE" _CONFIG_ROOT_CACHE_SET="${_CONFIG_ROOT_CACHE_SET:-}"
+  if [ -z "$_CONFIG_ROOT_CACHE" ] && [ "$_CONFIG_ROOT_CACHE_SET" != 1 ]; then
+    _CONFIG_ROOT_CACHE=$(_config_repo_root)
+  fi
+  _CONFIG_ROOT_CACHE_SET=1
   defaults=$(_config_defaults_file)
   overrides=$(_config_overrides_file)
 

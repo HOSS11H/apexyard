@@ -154,8 +154,36 @@ active_reviewer_marker_path() {
   # active-reviewer marker and the *.approved review markers are siblings,
   # not the same directory).
   local safe_sid
-  safe_sid=$(printf '%s' "$sid" | tr -c 'A-Za-z0-9._-' '_')
+  # KAN-178 L7: an id made only of safe bytes is its own safe form, so it
+  # needs no tr. The bracket names every safe byte, so no locale range
+  # applies. Any other byte takes tr, as before.
+  case "$sid" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)
+      safe_sid=$(printf '%s' "$sid" | tr -c 'A-Za-z0-9._-' '_')
+      ;;
+    *) safe_sid=$sid ;;
+  esac
   printf '%s.%s' "$base" "$safe_sid"
+}
+
+# active_reviewer_marker_path_to VAR [marker_home] [session_id]
+# The value of $(active_reviewer_marker_path [marker_home] [session_id]),
+# stored in VAR (KAN-178 L7). For a safe session id no subshell starts.
+# Bash only (printf -v).
+active_reviewer_marker_path_to() {
+  local __arm_var="$1" __arm_home="${2:-.}" __arm_sid
+  __arm_sid="${3:-${CLAUDE_CODE_SESSION_ID:-}}"
+  local __arm_base="${__arm_home}/.claude/session/active-reviewer"
+  if [ -z "$__arm_sid" ]; then
+    printf -v "$__arm_var" '%s' "$__arm_base"
+    return 0
+  fi
+  case "$__arm_sid" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)
+      __arm_sid=$(printf '%s' "$__arm_sid" | tr -c 'A-Za-z0-9._-' '_')
+      ;;
+  esac
+  printf -v "$__arm_var" '%s.%s' "$__arm_base" "$__arm_sid"
 }
 
 # pr_base_repo <pr> <repo>

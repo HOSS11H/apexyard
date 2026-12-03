@@ -46,7 +46,19 @@
 
 # Hook dir + shared libs. Sourced before the first meta-exempt check so
 # Write/Edit targets and Bash targets use the same helpers (AgDR-0219).
-HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+# KAN-178 L5: for a plain absolute $0 with a directory part, ${0%/*} is the
+# value that `cd "$(dirname "$0")" && pwd` prints, so no subshell is needed.
+case "$0" in
+  /*/*) HOOK_DIR=${0%/*} ;;
+  *) HOOK_DIR="" ;;
+esac
+# KAN-178 L5b: in physical mode (set -P) pwd resolves links, and cd fails on
+# a directory that is not searchable. Both take the old command.
+case "$-" in *P*) HOOK_DIR="" ;; esac
+case "$HOOK_DIR" in
+  ''|*/|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+  *) [ -d "$HOOK_DIR" ] && [ -x "$HOOK_DIR" ] || HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+esac
 
 # _resolve_real_path (#1181): shared realpath -m helper. Sourced early so
 # path exemptions can canonicalize before /var vs /private/var compares.
@@ -75,15 +87,49 @@ fi
 # worktree prefix under the main clone.
 _rmt_is_meta_exempt() {
   if command -v ticket_path_is_meta_exempt >/dev/null 2>&1; then
-    ticket_path_is_meta_exempt "$1" migration
+    # A Bash target that Bash would change before the write keeps its base
+    # handling (KAN-178, see _bash_drive_word_is_plain).
+    local map=1
+    if [ "${TOOL_NAME:-}" = "Bash" ]; then
+      if ! declare -F _bash_drive_word_is_plain >/dev/null 2>&1 \
+         || ! _bash_drive_word_is_plain "$1" "${COMMAND:-}"; then
+        map=0
+      fi
+    fi
+    # A path that Windows can read as another path, such as one with a `..`
+    # segment, keeps its base handling for every tool.
+    if ! declare -F _drive_path_is_ambiguous >/dev/null 2>&1 \
+       || _drive_path_is_ambiguous "$1"; then
+      map=0
+    fi
+    TICKET_PATH_MAP_DRIVE="$map" ticket_path_is_meta_exempt "$1" migration
     return $?
   fi
   # Lib missing (partial checkout): fail closed — do not path-exempt.
   return 1
 }
 
-INPUT=$(cat)
-TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
+# KAN-178 L5: read stdin and the payload fields with builtins and one jq call
+# (_lib-hook-input.sh). The values are the ones the old per-field commands
+# gave. Without that file, read them as before, further down.
+_RMT_HAVE_FIELDS=0
+if [ -r "$HOOK_DIR/_lib-hook-input.sh" ] && . "$HOOK_DIR/_lib-hook-input.sh"; then
+  # A preset flag or a broken file must not leave the gate without its
+  # payload reader: fail closed (KAN-178, review round 1).
+  if ! declare -F hook_read_stdin >/dev/null 2>&1 || ! declare -F hook_json_fields >/dev/null 2>&1; then
+    echo "BLOCKED: require-migration-ticket.sh loaded _lib-hook-input.sh, but its functions are missing. It fails closed. Restore the file and retry." >&2
+    exit 2
+  fi
+  hook_read_stdin INPUT
+  hook_json_fields echo "$INPUT" \
+    TOOL_NAME '.tool_name // empty' \
+    FILE_PATH '.tool_input.file_path // .tool_input.path // empty' \
+    COMMAND '.tool_input.command // empty'
+  _RMT_HAVE_FIELDS=1
+else
+  INPUT=$(cat)
+  TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
+fi
 # NOTE: the harness-supplied `.cwd` is deliberately NOT read. Rounds 3-8 joined
 # relative write targets to it, validated as absolute-and-existing. Security
 # review found the fail-open in round 9: `.cwd` is fixed when the tool call is
@@ -103,7 +149,9 @@ TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
 # a gate by pattern-matching shell command text, which AgDR-0104 rules cannot be
 # made sound. Relative targets are resolved against the hook process's actual
 # cwd by the shared resolver; the payload `.cwd` remains advisory and unused.
-FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null)
+if [ "$_RMT_HAVE_FIELDS" -ne 1 ]; then
+  FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null)
+fi
 
 # Bash-tool path: if the command writes, collect ALL extractable targets so
 # every one can be checked against the migration-path matcher below — not
@@ -113,7 +161,9 @@ FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // 
 # See me2resh/apexyard#151 + _lib-detect-bash-write.sh for the detector.
 BASH_TARGETS=""
 if [ "$TOOL_NAME" = "Bash" ]; then
-  COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  if [ "$_RMT_HAVE_FIELDS" -ne 1 ]; then
+    COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  fi
   [ -z "$COMMAND" ] && exit 0
 
   if [ -f "$HOOK_DIR/_lib-detect-bash-write.sh" ]; then
@@ -138,6 +188,44 @@ if [ "$TOOL_NAME" = "Bash" ]; then
   FILE_PATH=""
 fi
 
+# KAN-178 (operator decision, KAN-178 comment 13150): a drive-letter path
+# (C:\... or C:/...) is absolute. Map it to /c/... with the L8b transform,
+# so the migration patterns, which need `/`, see it as on Linux. A Bash
+# target maps only when Bash writes it as typed (_bash_drive_word_is_plain,
+# see require-active-ticket.sh). A backslash, a quote, a `$`, a glob and the
+# like keep the base handling. So does a path that Windows can read as
+# another path, such as one with a `..` segment, a segment that ends in a
+# dot, or a stream suffix, for every tool (operator decision; see
+# _drive_path_is_ambiguous).
+_RMT_FROM_DRIVE=0
+if declare -F _windows_path_to_posix_to >/dev/null 2>&1 && declare -F _drive_path_is_ambiguous >/dev/null 2>&1; then
+  if [ "$TOOL_NAME" = "Bash" ]; then
+    _rmt_mapped_targets=""
+    while IFS= read -r _tgt; do
+      if [ -n "$_tgt" ] && declare -F _bash_drive_word_is_plain >/dev/null 2>&1 \
+         && _bash_drive_word_is_plain "$_tgt" "$COMMAND" && ! _drive_path_is_ambiguous "$_tgt"; then
+        # _windows_path_to_posix_to assigns _rmt_mapped on every path. The
+        # preset only makes that visible to ShellCheck (SC2154).
+        _rmt_mapped=$_tgt
+        _windows_path_to_posix_to _rmt_mapped "$_tgt"
+        if [ "$_rmt_mapped" != "$_tgt" ]; then
+          _tgt=$_rmt_mapped
+          _RMT_FROM_DRIVE=1
+        fi
+      fi
+      _rmt_mapped_targets="${_rmt_mapped_targets}${_tgt}"$'\n'
+    done <<< "$BASH_TARGETS"
+    [ "$_RMT_FROM_DRIVE" = 1 ] && BASH_TARGETS=${_rmt_mapped_targets%$'\n'}
+  elif [ -n "$FILE_PATH" ] && ! _drive_path_is_ambiguous "$FILE_PATH"; then
+    _rmt_mapped=$FILE_PATH
+    _windows_path_to_posix_to _rmt_mapped "$FILE_PATH"
+    if [ "$_rmt_mapped" != "$FILE_PATH" ]; then
+      FILE_PATH=$_rmt_mapped
+      _RMT_FROM_DRIVE=1
+    fi
+  fi
+fi
+
 if [ "$TOOL_NAME" != "Bash" ]; then
   if [ -z "$FILE_PATH" ]; then
     exit 0
@@ -152,6 +240,12 @@ fi
 # (before the first meta-exempt check). Reuse them here.
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
+# KAN-178: git prints C:/... on Windows. When a target was mapped to /c/...,
+# put the root in the same form, as require-active-ticket.sh does, so the
+# ops root, the workspace dir and the marker tiers match the target.
+if [ "$_RMT_FROM_DRIVE" = 1 ] && [ -n "$REPO_ROOT" ]; then
+  _windows_path_to_posix_to REPO_ROOT "$REPO_ROOT"
+fi
 OPS_ROOT=""
 if [ -n "$REPO_ROOT" ]; then
   if [ -f "$HOOK_DIR/_lib-ops-root.sh" ]; then
@@ -176,31 +270,10 @@ fi
 MARKER_HOME="${OPS_ROOT:-$REPO_ROOT}"
 MARKER_HOME="${MARKER_HOME:-.}"
 
-# Resolve the workspace dir (defaults to $OPS_ROOT/workspace; v2
-# split-portfolio adopters point at the private sibling repo).
-# Used by the sourced shared marker resolver below.
-# shellcheck disable=SC2034
-WORKSPACE_DIR="$OPS_ROOT/workspace"
-
-if [ -n "$OPS_ROOT" ] && [ -f "$HOOK_DIR/_lib-portfolio-paths.sh" ] && [ -f "$HOOK_DIR/_lib-read-config.sh" ]; then
-  # shellcheck source=/dev/null
-  . "$HOOK_DIR/_lib-read-config.sh"
-  # shellcheck source=/dev/null
-  . "$HOOK_DIR/_lib-portfolio-paths.sh"
-  resolved_ws=$(portfolio_workspace_dir 2>/dev/null)
-  if [ -n "$resolved_ws" ]; then
-    # Used by the sourced shared marker resolver below.
-    # shellcheck disable=SC2034
-    WORKSPACE_DIR="$resolved_ws"
-  fi
-fi
-
-# Marker resolution is shared with require-active-ticket.sh. Load it only after
-# WORKSPACE_DIR has received adopter overrides so both gates see the same roots.
-if [ -f "$HOOK_DIR/_lib-active-ticket.sh" ]; then
-  # shellcheck source=/dev/null
-  . "$HOOK_DIR/_lib-active-ticket.sh"
-fi
+# KAN-178 L8a: the workspace dir and the shared marker resolver are loaded
+# further down, after the migration-path checks. Only _rmt_check_target
+# reads them, so a write that is not a migration no longer pays for the
+# portfolio config lookup.
 
 # --------- Load project-config overrides ---------
 MIGRATION_LABEL="migration"
@@ -512,6 +585,48 @@ if [ "${APEXYARD_SELECTION_TEST:-}" = "1" ]; then
     printf '%s\n' "$FILE_PATH"
   fi
   exit 0
+fi
+
+# KAN-178 L8a: a Bash command with no migration target exits 0, as the
+# final check below does after its loop runs no target. Answer that before
+# the workspace and marker lookups.
+if [ "$TOOL_NAME" = "Bash" ]; then
+  _rmt_any=0
+  while IFS= read -r _tgt; do
+    [ -z "$_tgt" ] && continue
+    _rmt_is_meta_exempt "$_tgt" && continue
+    if is_migration_path "$_tgt"; then
+      _rmt_any=1
+      break
+    fi
+  done <<< "$BASH_TARGETS"
+  [ "$_rmt_any" -eq 1 ] || exit 0
+fi
+
+# Resolve the workspace dir (defaults to $OPS_ROOT/workspace; v2
+# split-portfolio adopters point at the private sibling repo).
+# Used by the sourced shared marker resolver below.
+# shellcheck disable=SC2034
+WORKSPACE_DIR="$OPS_ROOT/workspace"
+
+if [ -n "$OPS_ROOT" ] && [ -f "$HOOK_DIR/_lib-portfolio-paths.sh" ] && [ -f "$HOOK_DIR/_lib-read-config.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$HOOK_DIR/_lib-read-config.sh"
+  # shellcheck source=/dev/null
+  . "$HOOK_DIR/_lib-portfolio-paths.sh"
+  resolved_ws=$(portfolio_workspace_dir 2>/dev/null)
+  if [ -n "$resolved_ws" ]; then
+    # Used by the sourced shared marker resolver below.
+    # shellcheck disable=SC2034
+    WORKSPACE_DIR="$resolved_ws"
+  fi
+fi
+
+# Marker resolution is shared with require-active-ticket.sh. Load it only after
+# WORKSPACE_DIR has received adopter overrides so both gates see the same roots.
+if [ -f "$HOOK_DIR/_lib-active-ticket.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$HOOK_DIR/_lib-active-ticket.sh"
 fi
 
 _rmt_check_target() {

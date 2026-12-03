@@ -90,6 +90,13 @@ esac
 # wrappers such as `timeout`, `command`, subshells, and `if` cannot bypass the
 # repository check. The raw fallback also catches quoted or escaped tracker
 # words that the syntax view would otherwise blank.
+#
+# KAN-178: keep in step with gate_may_act in _lib-gate-prefilter.sh. The
+# dispatcher skips this hook when the command holds none of the literals on
+# the last line of this note. A new tracker word in TRACKER_PATTERN needs its
+# literal on that line and in gate_may_act. test_kan178_prefilter_drift.sh
+# checks both.
+# gate_may_act literals: issue|pr
 TRACKER_PATTERN="(^|[^[:alnum:]_])['\"\\\\]*g['\"\\\\]*h['\"\\\\]*[[:space:]]+['\"\\\\]*(issue|pr)['\"\\\\]*[[:space:]]+"
 if ! printf '%s' "$SCAN_COMMAND" | LC_ALL=C grep -qE "$TRACKER_PATTERN"; then
   # An unmodelled continuation can split a tracker command across lines

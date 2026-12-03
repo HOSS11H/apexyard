@@ -69,26 +69,65 @@ set -u
 # to the scan (that is the sweep). A PostToolUse payload that never mentions a
 # marker path exits immediately — this hook must not add measurable cost to
 # every Write and Bash call in a session.
+# KAN-178 L5: for a plain absolute $0 with a directory part, ${0%/*} is the
+# value that `cd "$(dirname "$0")" && pwd` prints, so no subshell is needed.
+case "$0" in
+  /*/*) _WUR_HOOK_DIR=${0%/*} ;;
+  *) _WUR_HOOK_DIR="" ;;
+esac
+case "$_WUR_HOOK_DIR" in
+  ''|*/|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) _WUR_HOOK_DIR="" ;;
+  *) [ -d "$_WUR_HOOK_DIR" ] && [ -x "$_WUR_HOOK_DIR" ] || _WUR_HOOK_DIR="" ;;
+esac
+# KAN-178 L5b: in physical mode (set -P) pwd resolves links, so the old
+# command below runs instead.
+case "$-" in *P*) _WUR_HOOK_DIR="" ;; esac
+_WUR_HAVE_INPUT_LIB=0
+if [ -n "$_WUR_HOOK_DIR" ] && [ -r "$_WUR_HOOK_DIR/_lib-hook-input.sh" ] && . "$_WUR_HOOK_DIR/_lib-hook-input.sh" \
+   && declare -F hook_read_stdin >/dev/null 2>&1 && declare -F hook_json_fields >/dev/null 2>&1; then
+  _WUR_HAVE_INPUT_LIB=1
+fi
+
 INPUT=""
 if [ ! -t 0 ]; then
-  INPUT=$(cat 2>/dev/null || true)
+  if [ "$_WUR_HAVE_INPUT_LIB" -eq 1 ]; then
+    hook_read_stdin INPUT
+  else
+    INPUT=$(cat 2>/dev/null || true)
+  fi
 fi
 
 if [ -n "$INPUT" ]; then
-  HOOK_EVENT=$(printf '%s' "$INPUT" | jq -r '.hook_event_name // empty' 2>/dev/null)
+  if [ "$_WUR_HAVE_INPUT_LIB" -eq 1 ]; then
+    # One jq call reads both fields. PAYLOAD is only used when the event is
+    # not SessionStart, as before.
+    hook_json_fields keep "$INPUT" \
+      HOOK_EVENT '.hook_event_name // empty' \
+      PAYLOAD '[.tool_input.command // "", .tool_input.file_path // "", .tool_input.content // ""] | join(" ")'
+  else
+    HOOK_EVENT=$(printf '%s' "$INPUT" | jq -r '.hook_event_name // empty' 2>/dev/null)
+  fi
   if [ "$HOOK_EVENT" != "SessionStart" ]; then
-    PAYLOAD=$(printf '%s' "$INPUT" | jq -r '[.tool_input.command // "", .tool_input.file_path // "", .tool_input.content // ""] | join(" ")' 2>/dev/null)
+    if [ "$_WUR_HAVE_INPUT_LIB" -ne 1 ]; then
+      PAYLOAD=$(printf '%s' "$INPUT" | jq -r '[.tool_input.command // "", .tool_input.file_path // "", .tool_input.content // ""] | join(" ")' 2>/dev/null)
+    fi
     # No jq / unparseable payload → fall through and scan. Scanning is harmless
     # (read-only, exit 0); skipping would silently disable the detector on any
     # payload shape we failed to parse.
-    if [ -n "$PAYLOAD" ] && ! printf '%s' "$PAYLOAD" | grep -q '\.approved'; then
-      exit 0
+    # KAN-178 L5: a shell pattern finds the literal `.approved` as
+    # `grep -q '\.approved'` did, without two process starts.
+    if [ -n "$PAYLOAD" ]; then
+      case "$PAYLOAD" in
+        *.approved*) ;;
+        *) exit 0 ;;
+      esac
     fi
   fi
 fi
 
 # -------- Resolve the ops fork root (where session markers live) --------------
-HOOK_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+HOOK_DIR="$_WUR_HOOK_DIR"
+[ -n "$HOOK_DIR" ] || HOOK_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
 [ -n "$HOOK_DIR" ] || exit 0
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
@@ -167,7 +206,10 @@ LEGACY_COUNT=0
 shopt -s nullglob 2>/dev/null
 for MARKER in "$REVIEWS_DIR"/*.approved; do
   [ -f "$MARKER" ] || continue
-  NAME=$(basename "$MARKER")
+  # KAN-178 L9: a glob result ends in `.approved` and has no trailing
+  # slash, so its part after the last `/` is what basename prints. The
+  # reviews dir can hold about a hundred markers, one process each before.
+  NAME=${MARKER##*/}
   case "$NAME" in
     *__*) continue ;;
   esac

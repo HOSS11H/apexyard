@@ -67,7 +67,20 @@
 # _lib-path-resolve.sh's own header comment for the full rationale.
 # The helper leaves a symlink at the final component unchanged. Both
 # exemptions below also check target components for symlinks.
-_RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+# KAN-178 L5: for a plain absolute $0 with a directory part, ${0%/*} is the
+# value that `cd "$(dirname "$0")" && pwd` prints, so no subshell is needed.
+# A plain path has no //, no . or .. segment, and names a directory.
+case "$0" in
+  /*/*) _RATC_HOOK_DIR=${0%/*} ;;
+  *) _RATC_HOOK_DIR="" ;;
+esac
+# KAN-178 L5b: in physical mode (set -P) pwd resolves links, and cd fails on
+# a directory that is not searchable. Both take the old command.
+case "$-" in *P*) _RATC_HOOK_DIR="" ;; esac
+case "$_RATC_HOOK_DIR" in
+  ''|*/|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+  *) [ -d "$_RATC_HOOK_DIR" ] && [ -x "$_RATC_HOOK_DIR" ] || _RATC_HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+esac
 
 # Stale-hook notice (#1449). Advisory: appended to the refusal below when
 # upstream's copy of this gate or a `_lib-*.sh` it sources has changed since
@@ -134,6 +147,17 @@ if [ -f "$_RATC_HOOK_DIR/_lib-ticket-path-exemptions.sh" ]; then
   # shellcheck source=/dev/null
   . "$_RATC_HOOK_DIR/_lib-ticket-path-exemptions.sh"
 fi
+
+# _ratc_dirname_to VAR PATH: VAR gets $(dirname "$PATH"). KAN-178 L8c: use
+# _path_dirname_to from _lib-path-resolve.sh, which starts no process for a
+# plain path, when that file loaded. Otherwise run dirname, as before.
+_ratc_dirname_to() {
+  if declare -F _path_dirname_to >/dev/null 2>&1; then
+    _path_dirname_to "$1" "$2"
+  else
+    printf -v "$1" '%s' "$(dirname "$2")"
+  fi
+}
 
 # ------------------------------------------------------------------------------
 # _ratc_quoted_origin_hint TOOL_NAME
@@ -252,7 +276,7 @@ _ratc_path_has_symlink_component() {
     # paths unchanged: `dirname '/\'` is `/\` and `dirname 'C:'` is `C:`.
     # Such a path is the top of its own chain and was checked just above,
     # so stop here as at `/`. Without this stop the loop never ends.
-    parent="$(dirname "$probe")"
+    _ratc_dirname_to parent "$probe"
     [ "$parent" = "$probe" ] && break
     probe="$parent"
   done
@@ -303,6 +327,42 @@ _ratc_evaluate_target() {
     return 0
   fi
 
+  # KAN-178 L8b (as upstream me2resh/apexyard#1740, operator decision on
+  # KAN-178): a drive-letter path is absolute. The slash tests below do not
+  # see a leading slash in C:\..., so the old code joined that path onto
+  # $PWD. Map it to /c/... first, with the transform of
+  # _portfolio_canonicalize (#1018).
+  #
+  # A Bash target is the word as typed, but Bash changes some words before
+  # it opens the file: `C:/Use\rs/a.ts` writes C:/Users/a.ts, and so do
+  # `C:/Use""rs/a.ts` and `C:/Users/$USERNAME/a.ts` (Hakim, review rounds 1
+  # and 2). Mapping such a word would judge a different path. So a Bash
+  # target maps only when _bash_drive_word_is_plain says Bash writes it as
+  # typed. Any other target keeps its base handling, in the path exemptions
+  # too (TICKET_PATH_MAP_DRIVE=0). Edit and Write paths map, as the operator
+  # approved, except a path that Windows can read as another path, such as
+  # one with a `..` segment, a segment that ends in a dot, or a stream
+  # suffix: for every tool, that keeps its base handling (operator decision;
+  # see _drive_path_is_ambiguous).
+  local _ratc_from_drive=0 _ratc_mapped="" _ratc_map_drive=1
+  if [ "$TOOL_NAME" = "Bash" ]; then
+    if ! declare -F _bash_drive_word_is_plain >/dev/null 2>&1 \
+       || ! _bash_drive_word_is_plain "$FILE_PATH" "${COMMAND:-}"; then
+      _ratc_map_drive=0
+    fi
+  fi
+  if ! declare -F _drive_path_is_ambiguous >/dev/null 2>&1 \
+     || _drive_path_is_ambiguous "$FILE_PATH"; then
+    _ratc_map_drive=0
+  fi
+  if [ "$_ratc_map_drive" = 1 ] && [ -n "$FILE_PATH" ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
+    _windows_path_to_posix_to _ratc_mapped "$FILE_PATH"
+    if [ "$_ratc_mapped" != "$FILE_PATH" ]; then
+      FILE_PATH="$_ratc_mapped"
+      _ratc_from_drive=1
+    fi
+  fi
+
   # Normalise to repo-relative path when possible.
   #
   # BUG #744 FIX: derive REPO_ROOT from the FILE_PATH's directory, NOT the
@@ -334,10 +394,10 @@ _ratc_evaluate_target() {
         # Absolute path — find the nearest existing ancestor directory.
         # dirname works on non-existent files; the while loop handles the
         # case where the new file's parent dir doesn't exist yet.
-        _fp_dir="$(dirname "$FILE_PATH")"
+        _ratc_dirname_to _fp_dir "$FILE_PATH"
         while [ -n "$_fp_dir" ] && [ "$_fp_dir" != "/" ] && [ ! -d "$_fp_dir" ]; do
           # Git for Windows dirname returns `C:` unchanged; stop there as at `/`.
-          _fp_up="$(dirname "$_fp_dir")"; [ "$_fp_up" = "$_fp_dir" ] && break; _fp_dir="$_fp_up"
+          _ratc_dirname_to _fp_up "$_fp_dir"; [ "$_fp_up" = "$_fp_dir" ] && break; _fp_dir="$_fp_up"
         done
         if [ -d "$_fp_dir" ]; then
           REPO_ROOT=$(git -C "$_fp_dir" rev-parse --show-toplevel 2>/dev/null)
@@ -372,6 +432,17 @@ _ratc_evaluate_target() {
     REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
   fi
 
+  # KAN-178 L8b: git prints the repo root as C:/... on Windows. A
+  # drive-letter FILE_PATH is /c/... now, so put the root in the same form.
+  # Otherwise the ops root, the workspace dir and the marker tiers, which
+  # all start from this root, are spelled differently from the target, and
+  # a path under a Git Bash mount such as /tmp resolves to two different
+  # spellings (/tmp/... and /c/.../Temp/...). Only a drive-letter target
+  # gets this, so a POSIX target keeps its old answer.
+  if [ "$_ratc_from_drive" = 1 ] && [ -n "$REPO_ROOT" ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1; then
+    _windows_path_to_posix_to REPO_ROOT "$REPO_ROOT"
+  fi
+
   # NOTE: the narrow "Bash absolute path outside REPO_ROOT" exemption that
   # used to live here (#569) has been superseded by the out-of-governance
   # exemption below (apexyard#883), which covers BOTH Bash and Edit/Write/
@@ -392,7 +463,7 @@ _ratc_evaluate_target() {
   # through to the ticket gate; the bootstrap-skill exemption below covers
   # the legitimate use case (/setup writing to fork-root files via Bash).
   if [ -n "$FILE_PATH" ] && command -v ticket_path_is_meta_exempt >/dev/null 2>&1; then
-    if ticket_path_is_meta_exempt "$FILE_PATH"; then
+    if TICKET_PATH_MAP_DRIVE="$_ratc_map_drive" ticket_path_is_meta_exempt "$FILE_PATH"; then
       return 0
     fi
   elif [ -n "$FILE_PATH" ]; then
@@ -413,7 +484,8 @@ _ratc_evaluate_target() {
   # session-pin resolver in _lib-ops-root.sh can still locate the ops fork
   # from the pin written at session-start, regardless of start dir.
   local HOOK_DIR OPS_ROOT="" r parent _ratc_hook_root="" _ratc_cwd_root="" _ratc_session_root=""
-  HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+  # KAN-178 L5: the same value, computed once at the top of this file.
+  HOOK_DIR="$_RATC_HOOK_DIR"
   if [ -f "$HOOK_DIR/_lib-ops-root.sh" ]; then
     # shellcheck source=/dev/null
     . "$HOOK_DIR/_lib-ops-root.sh"
@@ -539,6 +611,7 @@ _ratc_evaluate_target() {
       local _og_in_ws_res=0
       local _og_in_git=0
       local _og_real_ops="" _og_real_ws="" _og_probe _og_up _og_git_root=""
+      local _og_drive="" _og_drive_seen=1
 
       # Canonicalize the boundary anchors ONCE — used as the comparison
       # basis for both the raw-target check and the resolved-target check.
@@ -596,7 +669,7 @@ _ratc_evaluate_target() {
       _og_probe="$_og_real_target"
       while [ -n "$_og_probe" ] && [ "$_og_probe" != "/" ] && [ ! -d "$_og_probe" ]; do
         # Git for Windows dirname returns `C:` unchanged; stop there as at `/`.
-        _og_up="$(dirname "$_og_probe")"; [ "$_og_up" = "$_og_probe" ] && break; _og_probe="$_og_up"
+        _ratc_dirname_to _og_up "$_og_probe"; [ "$_og_up" = "$_og_probe" ] && break; _og_probe="$_og_up"
       done
       if [ -n "$_og_probe" ] && [ -d "$_og_probe" ]; then
         _og_git_root=$(git -C "$_og_probe" rev-parse --show-toplevel 2>/dev/null) || _og_git_root=""
@@ -605,7 +678,25 @@ _ratc_evaluate_target() {
         _og_in_git=1
       fi
 
-      if [ "$_og_has_symlink" = 0 ] \
+      # KAN-178 L8b (as upstream me2resh/apexyard#1740): Git Bash mounts C:
+      # at /c. If that drive root is not on this machine, the path was not
+      # shown to sit outside a repository, so do not exempt it. On Windows
+      # the drive root exists, so a real outside file still can be exempt.
+      # Unlike upstream, only a path that came in with a drive letter gets
+      # this check, so a POSIX path keeps its old answer.
+      if [ "$_ratc_from_drive" = 1 ]; then
+        case "$_og_abs_target" in
+          /[a-z]/*)
+            _og_drive="${_og_abs_target#/}"
+            _og_drive="${_og_drive%%/*}"
+            _og_drive="/${_og_drive}"
+            [ -d "$_og_drive" ] || _og_drive_seen=0
+            ;;
+        esac
+      fi
+
+      if [ "$_og_drive_seen" = 1 ] \
+         && [ "$_og_has_symlink" = 0 ] \
          && [ "$_og_in_ops_raw" = 0 ] && [ "$_og_in_ws_raw" = 0 ] \
          && [ "$_og_in_ops_res" = 0 ] && [ "$_og_in_ws_res" = 0 ] \
          && [ "$_og_in_git" = 0 ]; then
@@ -742,9 +833,29 @@ MSG
 # ------------------------------------------------------------------------------
 # Dispatch
 # ------------------------------------------------------------------------------
-INPUT=$(cat)
-TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
-FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null)
+# KAN-178 L5: read stdin and the three payload fields with builtins and one
+# jq call (_lib-hook-input.sh). The values are the ones the old per-field
+# commands gave. Without that file, read them as before.
+COMMAND=""
+if [ -r "$_RATC_HOOK_DIR/_lib-hook-input.sh" ] && . "$_RATC_HOOK_DIR/_lib-hook-input.sh"; then
+  # A preset flag or a broken file must not leave the gate without its
+  # payload reader: fail closed (KAN-178, review round 1).
+  if ! declare -F hook_read_stdin >/dev/null 2>&1 || ! declare -F hook_json_fields >/dev/null 2>&1; then
+    echo "BLOCKED: require-active-ticket.sh loaded _lib-hook-input.sh, but its functions are missing. It fails closed. Restore the file and retry." >&2
+    exit 2
+  fi
+  hook_read_stdin INPUT
+  hook_json_fields echo "$INPUT" \
+    TOOL_NAME '.tool_name // empty' \
+    FILE_PATH '.tool_input.file_path // .tool_input.path // empty' \
+    COMMAND '.tool_input.command // empty'
+  _RATC_HAVE_COMMAND=1
+else
+  INPUT=$(cat)
+  TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
+  FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.path // empty' 2>/dev/null)
+  _RATC_HAVE_COMMAND=0
+fi
 
 # If jq cannot decode the envelope, do not silently allow an edit/write tool
 # call. The raw check is intentionally limited to tool names whose payloads can
@@ -772,13 +883,15 @@ fi
 # _lib-detect-bash-write helper for the matcher details and design
 # choice (false-negatives preferred over false-positives).
 if [ "$TOOL_NAME" = "Bash" ]; then
-  COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  if [ "$_RATC_HAVE_COMMAND" -ne 1 ]; then
+    COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
+  fi
   if [ -z "$COMMAND" ]; then
     exit 0
   fi
 
   # Source the bash-write detector. Library lives next to this hook.
-  HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+  HOOK_DIR="$_RATC_HOOK_DIR"
   if [ ! -f "$HOOK_DIR/_lib-detect-bash-write.sh" ]; then
     # Library missing — fall back to non-Bash behavior to avoid bricking
     # the hook entirely.

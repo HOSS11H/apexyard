@@ -177,6 +177,26 @@ _resolution_cache_file() {
   printf '%s/resolve-cache-%s-%s' "$(_resolution_cache_dir)" "${CLAUDE_CODE_SESSION_ID:-}" "$name"
 }
 
+# KAN-178 L3: the same values as $(_resolution_cache_dir) and
+# $(_resolution_cache_file NAME), stored in the named variable without a
+# subshell. Trailing newlines are removed, as command substitution does.
+_resolution_cache_dir_to() {
+  local __rcd="${APEXYARD_OPS_PIN_DIR:-$HOME/.claude/apexyard}"
+  while :; do
+    case "$__rcd" in
+      *$'\n') __rcd="${__rcd%$'\n'}" ;;
+      *) break ;;
+    esac
+  done
+  printf -v "$1" '%s' "$__rcd"
+}
+
+_resolution_cache_file_to() {
+  local __rcf_dir
+  _resolution_cache_dir_to __rcf_dir
+  printf -v "$1" '%s/resolve-cache-%s-%s' "$__rcf_dir" "${CLAUDE_CODE_SESSION_ID:-}" "$2"
+}
+
 # ------------------------------------------------------------------------------
 # _resolution_cache_file_sig <file> — portable (mtime, size) signature.
 #
@@ -239,11 +259,47 @@ _resolution_cache_file_sig() {
 #   treat "UNKNOWN" as a valid expected value) when either file's
 #   signature cannot be determined.
 # ------------------------------------------------------------------------------
+# KAN-178 L3: the same value as $(_resolution_cache_file_sig FILE), stored in
+# the named variable without the outer subshell.
+_resolution_cache_file_sig_to() {
+  local __rfs=""
+  if [ ! -f "$2" ]; then
+    printf -v "$1" '%s' ABSENT
+    return 0
+  fi
+  __rfs=$(stat -c '%Y:%s' "$2" 2>/dev/null)
+  if [ -z "$__rfs" ]; then
+    __rfs=$(stat -f '%m:%z' "$2" 2>/dev/null)
+  fi
+  [ -n "$__rfs" ] || __rfs=UNKNOWN
+  printf -v "$1" '%s' "$__rfs"
+}
+
 _resolution_cache_config_fingerprint() {
   local defaults="$1" overrides="$2"
-  local d_sig o_sig
-  d_sig=$(_resolution_cache_file_sig "$defaults")
-  o_sig=$(_resolution_cache_file_sig "$overrides")
+  local d_sig="" o_sig="" both=""
+  # KAN-178 L3: when both files exist, one GNU stat reads both signatures.
+  # Accept its output only as two "digits:digits" lines. Anything else (BSD
+  # stat, an error on one file) falls back to the per-file reads below.
+  if [ -f "$defaults" ] && [ -f "$overrides" ]; then
+    both=$(stat -c '%Y:%s' "$defaults" "$overrides" 2>/dev/null) || both=""
+    case "$both" in
+      *$'\n'*$'\n'*) both="" ;;
+      ?*$'\n'?*)
+        d_sig="${both%%$'\n'*}"
+        o_sig="${both#*$'\n'}"
+        case "$d_sig" in [0-9]*:[0-9]*) ;; *) both="" ;; esac
+        case "$d_sig" in *[!0-9:]*) both="" ;; esac
+        case "$o_sig" in [0-9]*:[0-9]*) ;; *) both="" ;; esac
+        case "$o_sig" in *[!0-9:]*) both="" ;; esac
+        ;;
+      *) both="" ;;
+    esac
+  fi
+  if [ -z "$both" ]; then
+    _resolution_cache_file_sig_to d_sig "$defaults"
+    _resolution_cache_file_sig_to o_sig "$overrides"
+  fi
   if [ "$d_sig" = "UNKNOWN" ] || [ "$o_sig" = "UNKNOWN" ]; then
     printf 'UNKNOWN'
     return 0
@@ -266,13 +322,26 @@ _resolution_cache_config_fingerprint() {
 #   recompute," never to "guess."
 # ------------------------------------------------------------------------------
 _resolution_cache_current_fingerprint() {
+  # Ported from upstream me2resh/apexyard#1615 (KAN-178): a disabled cache
+  # cannot read or write entries, so do not resolve its inputs.
+  if ! _resolution_cache_enabled; then
+    printf 'UNKNOWN'
+    return 0
+  fi
   if ! command -v _config_defaults_file >/dev/null 2>&1 || ! command -v _config_overrides_file >/dev/null 2>&1; then
     printf 'UNKNOWN'
     return 0
   fi
   local defaults overrides
-  defaults=$(_config_defaults_file)
-  overrides=$(_config_overrides_file)
+  # KAN-178 L3: the _to forms give the same paths without a subshell when the
+  # root is cached in this shell.
+  if command -v _config_defaults_file_to >/dev/null 2>&1 && command -v _config_overrides_file_to >/dev/null 2>&1; then
+    _config_defaults_file_to defaults
+    _config_overrides_file_to overrides
+  else
+    defaults=$(_config_defaults_file)
+    overrides=$(_config_overrides_file)
+  fi
   _resolution_cache_config_fingerprint "$defaults" "$overrides"
 }
 
@@ -349,12 +418,19 @@ _resolution_cache_write_time_settled() {
   command -v _config_overrides_file >/dev/null 2>&1 || return 0
 
   local now
+  # `date +%s` stays a process: test_resolution_cache.sh case 10 freezes
+  # "now" with a date shim on PATH, and this guard only runs on a write.
   now=$(date +%s 2>/dev/null)
   [ -n "$now" ] || return 1
 
   local defaults overrides f mt
-  defaults=$(_config_defaults_file)
-  overrides=$(_config_overrides_file)
+  if command -v _config_defaults_file_to >/dev/null 2>&1 && command -v _config_overrides_file_to >/dev/null 2>&1; then
+    _config_defaults_file_to defaults
+    _config_overrides_file_to overrides
+  else
+    defaults=$(_config_defaults_file)
+    overrides=$(_config_overrides_file)
+  fi
 
   for f in "$defaults" "$overrides"; do
     [ -n "$f" ] || continue
@@ -391,9 +467,10 @@ _resolution_cache_write() {
   [ "$fp" != "UNKNOWN" ] || return 1
   _resolution_cache_write_time_settled || return 1
   local dir file tmp
-  dir=$(_resolution_cache_dir)
-  file=$(_resolution_cache_file "$name")
-  mkdir -p "$dir" 2>/dev/null || return 1
+  _resolution_cache_dir_to dir
+  _resolution_cache_file_to file "$name"
+  # KAN-178 L3: mkdir -p on an existing directory succeeds and does nothing.
+  [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || return 1
   tmp="${file}.tmp.$$"
   { printf '%s\n' "$fp"; printf '%s\n' "$value"; } >"$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
   mv -f "$tmp" "$file" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
@@ -413,7 +490,7 @@ _resolution_cache_read() {
   _resolution_cache_enabled || return 1
   [ -n "$expected_fp" ] && [ "$expected_fp" != "UNKNOWN" ] || return 1
   local file
-  file=$(_resolution_cache_file "$name")
+  _resolution_cache_file_to file "$name"
   [ -f "$file" ] || return 1
   local fp val
   { IFS= read -r fp; IFS= read -r val; } <"$file" 2>/dev/null
@@ -436,9 +513,9 @@ _resolution_cache_write_json() {
   [ "$fp" != "UNKNOWN" ] || return 1
   _resolution_cache_write_time_settled || return 1
   local dir file tmp
-  dir=$(_resolution_cache_dir)
-  file=$(_resolution_cache_file "config-json")
-  mkdir -p "$dir" 2>/dev/null || return 1
+  _resolution_cache_dir_to dir
+  _resolution_cache_file_to file "config-json"
+  [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || return 1
   tmp="${file}.tmp.$$"
   {
     printf '%s\n' "$fp"
@@ -459,13 +536,16 @@ _resolution_cache_read_json() {
   _resolution_cache_enabled || return 1
   [ -n "$expected_fp" ] && [ "$expected_fp" != "UNKNOWN" ] || return 1
   local file
-  file=$(_resolution_cache_file "config-json")
+  _resolution_cache_file_to file "config-json"
   [ -f "$file" ] || return 1
-  local fp
-  IFS= read -r fp <"$file" 2>/dev/null
+  local fp rest=""
+  # KAN-178 L3: read the fingerprint line and the rest of the file with the
+  # read builtin, which prints the same bytes as `tail -n +2`. The value is
+  # jq output, which never holds a NUL byte (jq writes \u0000).
+  { IFS= read -r fp; IFS= read -r -d '' rest; } <"$file" 2>/dev/null
   [ -n "$fp" ] || return 1
   [ "$fp" = "$expected_fp" ] || return 1
-  tail -n +2 "$file" 2>/dev/null
+  printf '%s' "$rest"
   return 0
 }
 

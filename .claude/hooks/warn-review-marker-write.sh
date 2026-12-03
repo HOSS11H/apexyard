@@ -313,10 +313,43 @@
 
 set -u
 
-INPUT=$(cat)
-TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
+# KAN-178 L5: for a plain absolute $0 with a directory part, ${0%/*} is the
+# value that `cd "$(dirname "$0")" && pwd` prints, so no subshell is needed.
+case "$0" in
+  /*/*) HOOK_DIR=${0%/*} ;;
+  *) HOOK_DIR="" ;;
+esac
+case "$HOOK_DIR" in
+  ''|*/|*//*|*/./*|*/../*|*/.|*/..|*$'\n'*) HOOK_DIR="" ;;
+  *) [ -d "$HOOK_DIR" ] && [ -x "$HOOK_DIR" ] || HOOK_DIR="" ;;
+esac
+# KAN-178 L5b: in physical mode (set -P) pwd resolves links, so the old
+# command below runs instead.
+case "$-" in *P*) HOOK_DIR="" ;; esac
 
-HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+# KAN-178 L5: read stdin and the payload fields with builtins and one jq call
+# (_lib-hook-input.sh). The values are the ones the old per-field commands
+# gave. Without that file, read them as before.
+_RMW_HAVE_FIELDS=0
+if [ -n "$HOOK_DIR" ] && [ -r "$HOOK_DIR/_lib-hook-input.sh" ] && . "$HOOK_DIR/_lib-hook-input.sh"; then
+  # A preset flag or a broken file must not leave the gate without its
+  # payload reader: fail closed (KAN-178, review round 1).
+  if ! declare -F hook_read_stdin >/dev/null 2>&1 || ! declare -F hook_json_fields >/dev/null 2>&1; then
+    echo "BLOCKED: warn-review-marker-write.sh loaded _lib-hook-input.sh, but its functions are missing. It fails closed. Restore the file and retry." >&2
+    exit 2
+  fi
+  hook_read_stdin INPUT
+  hook_json_fields echo "$INPUT" \
+    TOOL_NAME '.tool_name // empty' \
+    _RMW_FILE_PATH '.tool_input.file_path // empty' \
+    _RMW_COMMAND '.tool_input.command // empty'
+  _RMW_HAVE_FIELDS=1
+else
+  INPUT=$(cat)
+  TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
+fi
+
+[ -n "$HOOK_DIR" ] || HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Source the bash-write detector (#962). Same helper require-active-
 # ticket.sh's Bash matcher uses for the identical "does this command
@@ -460,14 +493,22 @@ case "$TOOL_NAME" in
     # Write's file_path is always a literal, harness-resolved string — never
     # a shell expression a variable could hide — so the read/write ambiguity
     # and indirection concerns below don't apply here. Unchanged from #843.
-    FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
+    if [ "$_RMW_HAVE_FIELDS" -eq 1 ]; then
+      FILE_PATH=$_RMW_FILE_PATH
+    else
+      FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
+    fi
     if _is_marker_target "$FILE_PATH"; then
       MATCHED=1
       TARGET="$FILE_PATH"
     fi
     ;;
   Bash)
-    COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
+    if [ "$_RMW_HAVE_FIELDS" -eq 1 ]; then
+      COMMAND=$_RMW_COMMAND
+    else
+      COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
+    fi
 
     if [ "$HAVE_BDW_LIB" = "1" ]; then
       IS_WRITE=1

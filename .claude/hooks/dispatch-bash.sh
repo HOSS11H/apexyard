@@ -2,14 +2,45 @@
 # Dispatch Claude Code Bash calls to the matching existing ApexYard hooks.
 set -euo pipefail
 
-HOOK_DIR="$(cd "$(dirname "$0")" && pwd -P)"
-INPUT=$(cat)
+# KAN-178 L5: cd into ${0%/*} instead of $(dirname "$0") when $0 holds a
+# slash. Both name the same directory, and pwd -P prints its physical path.
+case "$0" in
+  */*) _hook_dir_src=${0%/*}; [ -n "$_hook_dir_src" ] || _hook_dir_src=/ ;;
+  *) _hook_dir_src=$(dirname "$0") ;;
+esac
+HOOK_DIR="$(cd "$_hook_dir_src" && pwd -P)"
+unset _hook_dir_src
+# KAN-178 L5: read stdin and the payload fields with builtins and one jq
+# call (_lib-hook-input.sh). Without that file, read them as before.
+_have_hook_input=0
+if [ -r "$HOOK_DIR/_lib-hook-input.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$HOOK_DIR/_lib-hook-input.sh" || true
+  # A dispatcher that cannot read its payload must not run zero gates and
+  # exit with some other code: Claude Code blocks only on exit 2.
+  if declare -F hook_read_stdin >/dev/null 2>&1 && declare -F hook_json_fields >/dev/null 2>&1; then
+    _have_hook_input=1
+  else
+    echo "BLOCKED: dispatcher loaded _lib-hook-input.sh, but hook_read_stdin or hook_json_fields is missing. It fails closed instead of running no gate. Restore the file and retry." >&2
+    exit 2
+  fi
+fi
+if [ "$_have_hook_input" -eq 1 ]; then
+  hook_read_stdin INPUT
+else
+  INPUT=$(cat)
+fi
 # Do not let a missing or broken jq abort dispatch with exit 127. Claude
 # Code only blocks on exit 2. Merge gates already fail closed on a raw
 # merge-shaped payload when they cannot parse the command (T13).
 COMMAND=""
+TOOL_NAME=""
 if command -v jq >/dev/null 2>&1; then
-  COMMAND=$(jq -r '.tool_input.command // empty' <<<"$INPUT" 2>/dev/null) || COMMAND=""
+  if [ "$_have_hook_input" -eq 1 ]; then
+    hook_json_fields strict "$INPUT" COMMAND '.tool_input.command // empty' TOOL_NAME '.tool_name // empty'
+  else
+    COMMAND=$(jq -r '.tool_input.command // empty' <<<"$INPUT" 2>/dev/null) || COMMAND=""
+  fi
 fi
 if [ "$COMMAND" = "null" ]; then
   COMMAND=""
@@ -45,6 +76,15 @@ if [ -r "$HOOK_DIR/_lib-extract-pr.sh" ]; then
   . "$HOOK_DIR/_lib-extract-pr.sh"
 fi
 
+# The ops root that block-reviewer-repo-mutation.sh reads its review lock
+# under: $(cd "$HOOK_DIR/../.." && pwd -P). HOOK_DIR is a physical path from
+# pwd -P, so with three or more components its grandparent string is that
+# value (KAN-178 L6). Otherwise ask cd.
+case "$HOOK_DIR" in
+  /?*/?*/?*) _review_root=${HOOK_DIR%/*}; _review_root=${_review_root%/*} ;;
+  *) _review_root="$(cd "$HOOK_DIR/../.." && pwd -P)" || _review_root="" ;;
+esac
+
 run_hook() {
   local script="$1" rc=0
   # A hook may warn or fail for an unrelated reason, but only exit 2 blocks
@@ -55,7 +95,7 @@ run_hook() {
       if APEXYARD_OPS_SCOPE_GUARD=1 "$HOOK_DIR/$script" <<<"$INPUT"; then :; else rc=$?; fi
       ;;
     block-reviewer-repo-mutation.sh)
-      if APEXYARD_REVIEW_OPS_ROOT="$(cd "$HOOK_DIR/../.." && pwd -P)" "$HOOK_DIR/$script" <<<"$INPUT"; then :; else rc=$?; fi
+      if APEXYARD_REVIEW_OPS_ROOT="$_review_root" "$HOOK_DIR/$script" <<<"$INPUT"; then :; else rc=$?; fi
       ;;
     *)
       if "$HOOK_DIR/$script" <<<"$INPUT"; then :; else rc=$?; fi
@@ -148,6 +188,19 @@ run_merge_gate_hook() {
 # APEXYARD_DISPATCH_GATE: Bash|tracker_pr_merge *|require-architecture-review.sh
 
 # Hooks without a command predicate are safety checks for every Bash call.
+# KAN-178 L6: skip a gate that a pre-check in _lib-gate-prefilter.sh shows
+# is certain to exit 0 with no output for this command. The pre-checks run
+# only for a payload whose command and tool name parsed, and only when the
+# payload and pre-check libraries are both in place. Otherwise every gate
+# runs, as before.
+_gate_skip_ok=0
+if [ "$_have_hook_input" -eq 1 ] && [ -n "$COMMAND" ] && [ "$TOOL_NAME" = "Bash" ] \
+   && [ -r "$HOOK_DIR/_lib-gate-prefilter.sh" ]; then
+  # shellcheck source=/dev/null
+  if . "$HOOK_DIR/_lib-gate-prefilter.sh" && command -v gate_may_act >/dev/null 2>&1; then
+    _gate_skip_ok=1
+  fi
+fi
 for script in \
   block-ambient-tracker-repo.sh \
   block-privileged-escalation.sh \
@@ -158,6 +211,9 @@ for script in \
   warn-review-marker-write.sh \
   warn-isolated-build-risk.sh \
   block-reviewer-repo-mutation.sh; do
+  if [ "$_gate_skip_ok" -eq 1 ] && ! gate_may_act "$script" "$COMMAND" "$HOOK_DIR" "$_review_root"; then
+    continue
+  fi
   run_hook "$script"
 done
 
