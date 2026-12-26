@@ -5,20 +5,23 @@
 # (KAN-266, criterion 5). The macOS leg itself is a follow-up.
 #
 # Image: the official Docker Hub image `bash:3.2` (Alpine with bash 3.2 at
-# /usr/local/bin/bash). This script never pulls or builds it: it runs with
-# `--pull never` and stops when the image is not on the machine. Pull it once
-# by hand, when that download is approved:
+# /usr/local/bin/bash), pinned by the digest of its multi-platform index as
+# Docker Hub gave it on 2026-12-26 (review of PR #10). This script never pulls
+# or builds it: it runs with `--pull never` and stops when the image is not on
+# the machine. Pull it once by hand, when that download is approved:
 #
-#     docker pull bash:3.2
+#     docker pull bash@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643
 #
-# The container installs jq, git, python3 and the other test tools from the
-# Alpine package mirror at start. Set BASH32_IMAGE to use a prepared image that
-# already holds them; the install step is then skipped when jq is present.
+# At each run, the container installs jq, git, python3 and the other test
+# tools from the Alpine package mirror. That is a second download. These
+# packages are not pinned, because the Alpine mirror drops old versions. To
+# pin them too, build an image that already holds them and set BASH32_IMAGE
+# to it. The install step is skipped when jq is present.
 #
 # Usage: bin/run-hook-tests-bash32-docker.sh [extra args for run-hook-tests.sh]
 set -euo pipefail
 
-IMAGE="${BASH32_IMAGE:-bash:3.2}"
+IMAGE="${BASH32_IMAGE:-bash@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MOUNT_ROOT="$ROOT"
 case "${OSTYPE:-}" in

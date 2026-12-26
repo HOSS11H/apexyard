@@ -108,6 +108,12 @@ _bdw_batch_ok() {
   return "$rc"
 }
 
+# _BDW_VALID starts empty when the library loads, as the caches above do.
+# An entry point copies it into its own local, so a value from the
+# environment would otherwise turn on the guards and batches for text that
+# was never checked (review of PR #10).
+_BDW_VALID=""
+
 # _bdw_valid_for TEXT: set _BDW_VALID (a local of the caller) for TEXT,
 # unless a caller further up already set it.
 # Usage: local _BDW_VALID="${_BDW_VALID:-}"; _bdw_valid_for "$raw"

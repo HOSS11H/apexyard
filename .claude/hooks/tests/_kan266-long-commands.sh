@@ -11,7 +11,12 @@
 # KAN266_EDGE: short commands that reach each fallback of the batched code
 #   in _lib-detect-bash-write.sh: bytes that are not valid UTF-8, a segment
 #   with no `>`, an empty syntax segment, several redirects in one segment,
-#   and the single-target matchers after a redirect.
+#   and the single-target matchers after a redirect. The last three came
+#   from the review of PR #10: a `tee` with two operands (only the batched
+#   tee step names the second one), carriage returns (CRs) at line ends,
+#   and a continued `gh pr` after a qualified call. On Git for Windows the
+#   dispatcher's jq.exe adds a CR to each line, and grep drops a CR that
+#   comes just before a newline.
 #
 # KAN266_BASE: the commit before KAN-266 (the KAN-178 merge, PR #9).
 #
@@ -57,4 +62,7 @@ echo z > real.txt'
   'node -e "require(\"fs\").writeFileSync(\"n.txt\",\"\")"'
   'install -m 644 a /usr/local/b; dd if=a of=b; rm -rf c'
   'tar -xf a.tar -C out; perl -pi -e s/a/b/ f; ruby -i -pe x f'
+  'echo x | tee a b'
+  $'echo a > x\r\necho b >> y\r\r\nprintf z | tee c d\r'
+  $'gh pr view 1 --repo owner/project\ngh pr\\\n list'
 )

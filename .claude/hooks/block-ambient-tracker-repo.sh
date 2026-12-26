@@ -157,10 +157,19 @@ else
   # one grep over all segments finds the segments that the per-segment grep
   # matches. Only those segments are checked further, in their order. When
   # that grep fails, check every segment as before.
+  # grep -U keeps the CRs (review of PR #10). The old check gave grep each
+  # segment with no newline, so grep read every byte of the segment. Git for
+  # Windows grep drops the CRs that come just before a newline, and the
+  # winget jq.exe ends each line of a multi-line command with a CR. The old
+  # grep saw that CR as the white space at the end of TRACKER_PATTERN. With
+  # -U ("do not strip CR characters at EOL") Git for Windows grep reads the
+  # same bytes as the old grep. A grep that drops no CR reads them anyway. A
+  # grep that rejects -U exits with status 2, and the old loop below runs. A
+  # hit line that does not start with a line number sets unqualified=1.
   _batr_rc=0
   _batr_hits=""
   if [ "${#_batr_segs[@]}" -gt 0 ]; then
-    _batr_hits=$(printf '%s\n' "${_batr_segs[@]}" | LC_ALL=C grep -nE "$TRACKER_PATTERN") || _batr_rc=$?
+    _batr_hits=$(printf '%s\n' "${_batr_segs[@]}" | LC_ALL=C grep -UnE "$TRACKER_PATTERN") || _batr_rc=$?
   fi
   if [ "$_batr_rc" -le 1 ]; then
     # Split the hit lines with builtins: a heredoc here would need a temp
