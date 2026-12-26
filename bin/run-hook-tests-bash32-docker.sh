@@ -18,6 +18,12 @@
 # pin them too, build an image that already holds them and set BASH32_IMAGE
 # to it. The install step is skipped when jq is present.
 #
+# Run this script from a scratch clone, not from the ops checkout. The
+# container mounts the whole checkout read-only, with its untracked and
+# ignored files, and the install step runs unpinned packages as root with
+# network access (review of PR #10). A scratch clone holds only the
+# committed files.
+#
 # Usage: bin/run-hook-tests-bash32-docker.sh [extra args for run-hook-tests.sh]
 set -euo pipefail
 

@@ -164,12 +164,14 @@ else
   # grep saw that CR as the white space at the end of TRACKER_PATTERN. With
   # -U ("do not strip CR characters at EOL") Git for Windows grep reads the
   # same bytes as the old grep. A grep that drops no CR reads them anyway. A
-  # grep that rejects -U exits with status 2, and the old loop below runs. A
-  # hit line that does not start with a line number sets unqualified=1.
+  # grep that rejects -U exits with status 2, and the old loop below runs.
+  # Its message goes to /dev/null, so that fallback prints nothing, as the
+  # base printed nothing. A hit line that does not start with a line number
+  # sets unqualified=1.
   _batr_rc=0
   _batr_hits=""
   if [ "${#_batr_segs[@]}" -gt 0 ]; then
-    _batr_hits=$(printf '%s\n' "${_batr_segs[@]}" | LC_ALL=C grep -UnE "$TRACKER_PATTERN") || _batr_rc=$?
+    _batr_hits=$(printf '%s\n' "${_batr_segs[@]}" | LC_ALL=C grep -UnE "$TRACKER_PATTERN" 2>/dev/null) || _batr_rc=$?
   fi
   if [ "$_batr_rc" -le 1 ]; then
     # Split the hit lines with builtins: a heredoc here would need a temp

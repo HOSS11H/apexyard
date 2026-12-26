@@ -85,8 +85,27 @@ _bdw_locale_is_c_or_utf8() {
   return 0
 }
 
+# _bdw_iconv_rejects_bad: 0 when iconv rejects the byte 0xFF, which is never
+# valid UTF-8. musl's iconv (Alpine) exits 0 on it (Local CI r2 of PR #10).
+# An iconv like that proves nothing, so non-ASCII text then takes the
+# per-piece path, as it does with no iconv. The probe runs once per shell,
+# and only after iconv has accepted a text. The answer starts unknown when
+# the library loads, so the environment cannot set it.
+_BDW_ICONV_TRUST=""
+_bdw_iconv_rejects_bad() {
+  if [ -z "$_BDW_ICONV_TRUST" ]; then
+    if printf '\377' | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
+      _BDW_ICONV_TRUST=0
+    else
+      _BDW_ICONV_TRUST=1
+    fi
+  fi
+  [ "$_BDW_ICONV_TRUST" = 1 ]
+}
+
 # _bdw_batch_ok TEXT: 0 when the guards and batched passes may run on TEXT.
-# Non-ASCII text needs one iconv check. The last answer is cached.
+# Non-ASCII text needs one iconv check, and the first accepted text one
+# probe (_bdw_iconv_rejects_bad). The last answer is cached.
 _BDW_OK_KEY=""
 _BDW_OK_RC=1
 _BDW_OK_SET=0
@@ -98,8 +117,10 @@ _bdw_batch_ok() {
     return "$_BDW_OK_RC"
   fi
   local rc=1
-  if _bdw_locale_is_c_or_utf8 && command -v iconv >/dev/null 2>&1 \
-     && printf '%s' "$1" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
+  if [ "$_BDW_ICONV_TRUST" != 0 ] && _bdw_locale_is_c_or_utf8 \
+     && command -v iconv >/dev/null 2>&1 \
+     && printf '%s' "$1" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+     && _bdw_iconv_rejects_bad; then
     rc=0
   fi
   _BDW_OK_KEY=$1

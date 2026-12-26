@@ -63,6 +63,11 @@ echo z > real.txt'
   'install -m 644 a /usr/local/b; dd if=a of=b; rm -rf c'
   'tar -xf a.tar -C out; perl -pi -e s/a/b/ f; ruby -i -pe x f'
   'echo x | tee a b'
-  $'echo a > x\r\necho b >> y\r\r\nprintf z | tee c d\r'
-  $'gh pr view 1 --repo owner/project\ngh pr\\\n list'
 )
+# Edge 22 holds four CRs. MSYS bash 5.3 drops the CRs of a $'...' word in an
+# array literal, so the element is built from a variable and appended with
+# += (review of PR #10). Edge 23 follows it, so each edge keeps its index.
+_kan266_cr=$'\r'
+KAN266_EDGE+=("echo a > x$_kan266_cr"$'\n'"echo b >> y$_kan266_cr$_kan266_cr"$'\n'"printf z | tee c d$_kan266_cr")
+KAN266_EDGE+=($'gh pr view 1 --repo owner/project\ngh pr\\\n list')
+unset _kan266_cr
