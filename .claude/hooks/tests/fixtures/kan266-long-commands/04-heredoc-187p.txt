@@ -1,0 +1,168 @@
+cat > "C:/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad/rex113/review-body.md" <<'REVIEW'
+**CHANGES REQUESTED** at `a0ec46d` (round 1). The code does not meet three operator decisions: B3 A, B6 B and B4 A. Each fix is small. Fix the three items in one commit, with a test that fails first for each. Then request a delta re-review. The advisory items can move to the next PR that edits the same files.
+
+## Code Review: PR #113
+
+**Commit**: `a0ec46de4e7615f22316567cc5e2f52b676c8195`
+**Scope**: `Full` (round 1)
+
+### Summary
+
+From 768 px, every `side="bottom"` sheet becomes a floating panel at the inline end. Below 768 px the bottom sheet stays as it was. The PR adds these parts:
+
+- `src/components/PanelGuard.tsx`: the close button (`PanelClose`), the shared discard prompt, and the provider that `Sheet` puts around each root.
+- `src/lib/panel-guard.ts`: the pure rules for the prompt, the instant Esc close and the edit check.
+- The wiring in 15 files: a close button in each title row, and `useDraftEdits` in each form.
+- AgDR-0041, the D3 design section, and the carried D4 and KAN-230 document items.
+
+The shape, the logical side, the close button, the prompt wording and the phone behaviour match the decisions. The saving rule, the Esc motion and the held-save rule do not match on some panels.
+
+### Acceptance Criteria
+
+KAN-233 is in Jira. The coordinator copied its description, criteria and comments for this review. Rows marked with a comment number use that comment's amendment.
+
+| Issue | Criterion | Status | Evidence |
+|-------|-----------|--------|----------|
+| KAN-233 | Below 768 px every sheet behaves exactly as before this slice. | Met | Every panel class has the `md:` prefix (`sheet.tsx:84-92`). `PanelClose` is `max-md:hidden` (`PanelGuard.tsx:97-112`). The prompt and the instant close need `wide` (`panel-guard.ts:31-45`). Builder: 32 of 32 pairs of 390 px shots are byte-identical. The product sheet, the stock record and audit logs have no shot. The one phone change is the default close's accessible name, which the design records under the rule-1 class of KAN-219 comment 13310. |
+| KAN-233 | At 768, 1024 and 1440 px each sheet opens as a side panel on the logical side. Its fixed bottom bar stays visible. | Met | `sheet.tsx:84-92` sets `md:end-2`, `md:inset-y-2`, `md:w-[min(32rem,94vw)]`, the border, the radius and the `rtl:` slides (P1 A, P2 A, X2-03 A, X04 B). I viewed `sale-ar-1024.png` (left edge, title, chip, close) and `delivery-en-768.png` (right edge). Builder: 96 of 96 shots pass the geometry check. Three panels have no shot. See A3 for the bar position. |
+| KAN-233 (13279 X05 A) | D3 measures at 200 % text and extends the large-text rules where needed. | Met | Builder: 32 shots at 768 px and 1440 px, with no sideways overflow in a panel. Open point 1 (the 16 px gap) is an operator design call. |
+| KAN-233 | Focus, Escape and the guards against unsaved changes work as before. | Met | Nothing regressed. `sheet.tsx:128-135` clears a panel search first (X02d B) and marks Esc only when nothing prevented it. Radix gives Esc to the highest layer only (`react-dismissable-layer/dist/index.mjs:60-61`), so a popover takes it first. After Discard, focus returns to the trigger. The builder's browser run on Expense shows it in both languages. |
+| KAN-233 (13270 P5 C, 13279 X02a B, X02c A) | A tap outside, Esc and the close button ask on an edited form, with the decided words. Cancel closes at once. One shared prompt. | Met | `PanelGuard.tsx:118-153` and `:194-213`. `messages/ar.json` and `messages/en.json` match P5 C exactly. Tests: `side-panel.test.tsx`, `expense-panel-guard.test.tsx`, `sale-sheet.test.tsx:1565`. |
+| KAN-233 (13381 B1 A) | Only an edited form asks. A record panel closes at once. The booking edit panel asks from its history view too. | Met | Read-only panels call no `useDraftEdits`. `bookings.tsx:1098` keeps `BookingForm` mounted and hidden in the logs view, so its report stays. |
+| KAN-233 (13381 B2 A) | A form is edited when a value differs from its opening value. A value changed back is clean. | Met | `draftEdited` (`panel-guard.ts:53`) and `useDraftEdits` (`PanelGuard.tsx:86-88`). Tests cover the typed-back case. No `BookingForm` effect changes a tracked value after mount. |
+| KAN-233 (13381 B3 A) | While a save is on its way, Esc, a tap outside, the close button and Cancel do nothing. The close button is disabled, and no prompt shows. | Not met | Six panels close on Esc or a tap outside during a save. Three also close on Cancel. See B1. |
+| KAN-233 (13381 B4 A) | A held save is not an edit. Closing asks only about unsent changes. The held save comes back on the next opening. | Not met | Met for a resumed opening and for the retry key. Not met right after a send with no answer, in the same opening. See B3. |
+| KAN-233 (13381 B6 B) | From 768 px the panel slides over 0.2 s. Esc closes it with no slide. Phones keep their motion. | Not met | After one Esc close, a panel with no `SheetTrigger` also loses the slide on every later close. See B2. |
+| KAN-233 (13381 B5 A) | D3 does not touch the client and employee record pages. | Met | The diff changes no record route. |
+| KAN-233 (13364) | The PR carries the D4 items R3-A1, R3-A2 with D4-10 A, R3-N1 and R3-W1 to R3-W3, plus the round 3 approval rows. | Met | The `desktop-layout.md` and AgDR-0039 hunks contain each item. |
+| KAN-233 | Layout is CSS only. | Met | The shape is Tailwind `md:` classes only (`sheet.tsx:84-92`). JavaScript reads the width once, at a close action (`panel-guard.ts:13-17`). It chooses the prompt and the instant close, which are behaviour. Rule 2, as amended by conflict C4, allows that. No resize listener, width state or inline style sets layout. |
+| KAN-233 | Design review at 390, 768, 1024 and 1440 px. | Not verifiable | A code review cannot give the design approval. The design gate records it after this review. |
+
+### Checklist Results
+
+- Architecture & Design: ⚠ Advisory. One guard in the `Sheet` root serves every panel, so the call sites stay small. `ui/sheet.tsx` now imports an app component (N1).
+- Code Quality: ❌ Fail. B1, B2 and B3.
+- Testing: ❌ Fail. The new tests fail before their fix, as the logs show. No test covers B1, B2 or B3. `desktop-layout.md:620` cites a B4 A test that does not exist.
+- Security: ✅ Pass. No server function, input, query, secret or auth path changes. The diff touches no Security Auditor trigger path.
+- Performance: ✅ Pass. Each render runs one `JSON.stringify` of a small draft. Nothing runs inside a list loop.
+- PR Description & Glossary: ⚠ Advisory. The Glossary is present. The body says every way out does nothing during a save, and it names one gap only (B1). It also miscounts one fail-before log (A5).
+- Summary Bullet Narrative: ✅ Pass. Each Changes bullet says what changed and why.
+- Technical Decisions (AgDR): ✅ Pass. AgDR-0041 records B8 A, the shape, the root-owned prompt and the width read at the action. A4 lists two gaps in it.
+- Adopter Handbooks: ⚠ Advisory. One strict-mode nit in tests. Commit messages pass. Clean architecture and migration safety do not apply.
+- Fallow Static Analysis (JS/TS): N/A. The `fallow` CLI is not installed in this environment.
+
+### Issues Found
+
+**B1 (blocking, failed criterion B3 A). Six panels close on Esc or a tap outside during a save.**
+Basis: Inferred from the code path. I could not run it (see Validation).
+
+- `closeDecision` returns `forward` for a busy form (`panel-guard.ts:36`). `handleOpenChange` then calls the sheet's own handler (`PanelGuard.tsx:204-209`).
+- Nine sheets refuse that close in their own handler. These six do not:
+  - Expense new and Expense edit: `expenses.tsx:481` and `:346` pass the setter straight through. `ExpenseSheetContent` (`ExpenseForm.tsx:87-105`) adds no Esc or outside guard.
+  - Client edit: `ClientEditSheet.tsx:267`, opened from `clients.$clientId.tsx:430`.
+  - Employees: `employees.index.tsx:754`.
+  - Edit booking: `bookings.tsx:1036-1042`, opened from `bookings.tsx:868`.
+  - New booking: `bookings.tsx:2889`.
+- From 768 px, Esc or a tap outside during a save closes these panels. The save goes on. If it then fails, the typed values are gone.
+- Cancel also stays enabled during a save on Employees (`employees.index.tsx:622-629`) and on both booking panels (`bookings.tsx:2542-2549`).
+- `main` behaves the same, so this is not a regression. B3 A asks D3 to change it.
+- Three texts state the opposite: the PR body, `desktop-layout.md:282` and `:297`, and `panel-guard.ts:27-29`. The PR body's open point 2 names only the stock-reversal gap.
+- `side-panel.test.tsx:262` checks only that no prompt shows during a save. It does not check that the close was refused.
+
+Fix, one option:
+
+1. In `handleOpenChange`, ignore a close when the form is busy at panel width. Phones keep today's path (rule 1).
+2. From 768 px, make Cancel do nothing during a save on Employees and the booking form. Rule 2 allows a width read at the action.
+3. Add tests that fail first: Esc, a tap outside and Cancel during a save, on Expense, Employees and a booking form.
+4. Correct `desktop-layout.md:282`, `:297` and `panel-guard.ts:27-29`.
+
+The operator may instead keep today's behaviour on these six panels. In that case, record the choice on KAN-233 and correct the same texts. Either path clears B1.
+
+**B2 (blocking, correctness bug against B6 B). After one Esc close, a panel loses its slide on every later close.**
+Basis: Inferred from `PanelGuard.tsx` and the installed Radix source. Not reproduced.
+
+- An Esc close sets `instant` (`PanelGuard.tsx:208`). Discard after an Esc prompt sets it too (`:228`).
+- Only an open that Radix reports clears it (`:197`).
+- Radix reports an open only from its own trigger. A parent that sets `open` itself causes no `onOpenChange` call (`react-use-controllable-state/dist/index.mjs:32-44`).
+- Many panels open with no `SheetTrigger` and stay mounted between openings. Examples: Expense new (`expenses.tsx:427`, `:481`), Expense edit, Employees, the three booking sheets and Client edit.
+- So `data-instant` stays on the panel (`sheet.tsx:123`). After that, the close button, a tap outside, Cancel and a save all close it with no slide (`sheet.tsx:91`).
+- B6 B and `desktop-layout.md:286` and `:300` say the close button and a tap outside keep the 200 ms slide.
+- `side-panel.test.tsx:307` renders a new panel for each close, so it cannot catch this.
+
+Fix: set `instant` from the rule on every close. Use `setInstant(closesInstantly({ wide, origin }))` at `PanelGuard.tsx:208`, and `setInstant(prompt.viaEsc)` at `:228`. Add a test that closes with Esc, reopens through the parent's `open`, closes with the button, and expects no `data-instant`.
+
+**B3 (blocking, failed criterion B4 A). A held send counts as an edit in the same opening.**
+Basis: Inferred from the code. Not reproduced.
+
+- `useDraftEdits` compares the draft with the first render's draft only (`PanelGuard.tsx:86-88`).
+- A send with no answer keeps the sale panel open, with the typed values and the key (`SaleSheet.tsx:562-573`).
+- The page already holds the sent draft (`SaleSheet.tsx:465-466`). `onDraft` keeps that copy in step with later typing (`SaleSheet.tsx:361`).
+- The draft still differs from the empty opening draft. So from 768 px a close asks «تجاهل التغييرات؟».
+- Discard then closes the panel, and the held sale comes back on the next opening. The prompt warns about a loss that does not happen.
+- B4 A says a held save is not an edit, and closing asks only about unsent changes.
+- Delivery, Removal, Opening stock and Payout share the pattern: `DeliverySheet.tsx:462` and `:577`, `RemovalSheet.tsx:180` and `:258`, `OpeningStockForm.tsx:135` and `:178`, `EmployeePayoutSheet.tsx:433` and `:315-316`.
+- `desktop-layout.md:620` cites `sale-sheet.test.tsx` for B4 A. Its "side panel guard" block (`sale-sheet.test.tsx:1565`) has no held-sale case.
+
+Fix, one option: report a form as not edited while it holds a key, because `onDraft` already keeps each change for the next opening. Add a test: a send with no answer, then the close button at panel width, expects no prompt. A prompt for changes typed after the send needs an operator answer first, because Discard cannot drop those changes today.
+
+### PR open point 2: the stock-reversal gap
+
+This gap does not block. Fix it in D7, or in the next PR that edits `ProductSheet.tsx`.
+
+- During a reversal, the confirm dialog stays open and refuses every close (`StockReverseAction.tsx:322-328`, `:336-338`).
+- The dialog is modal. Radix sets `pointer-events: none` on `body` and on the panel below it (`react-dismissable-layer/dist/index.mjs:42-46`, `:72-73`, `:104`).
+- Radix also traps focus in the dialog and hides the panel from assistive technology (`react-dialog/dist/index.mjs:137`, `:144-145`).
+- So no pointer, key or screen reader can reach the panel's close during the reversal. The button is enabled in the DOM only.
+- A script that clicked it would close the panel, because `locked` leaves out the reversal (`ProductSheet.tsx:400-406`). The request would still finish, and the lists would refresh (`StockReverseAction.tsx:246-247`). The success toast and the retry key would be lost.
+- No user can take that path, so no user can lose or double a reversal through it. The letter of B3 A still asks for a disabled close. Report the reversal's busy state to the guard when the file is next edited.
+
+### Handbook Findings
+
+⚠ **TypeScript Strict Mode** — `handbooks/language/typescript/strict-mode.md`
+
+- `tests/unit/product-sheet.test.tsx:212`, `tests/unit/stock-record-sheet.test.tsx:228` and `tests/unit/stock-reverse-action.test.tsx:390`, `:548` and `:744` cast `.at(-1)` with `as`. The cast hides `undefined`. A missing button then fails with a `TypeError`, not a Testing Library "not found" message. Use a small helper that throws a clear error (handbook § "What Rex flags" #4).
+
+Commit Message Quality: no finding. Each commit body gives the reason. Clean Architecture Layers and Migration Safety do not apply, because the diff has no domain, application, infrastructure or migration path.
+
+### Suggestions
+
+These items are advisory. They can move to the next PR that edits the same files.
+
+- **A1.** After an Esc close, the scrim still fades out. `sheet.tsx:65` keeps `fade-out-0`. The D1 rule stops the scrim only for `data-instant='true'` (`styles.css:166`), and the guard writes an empty value (`sheet.tsx:123`). Write `'true'` after B2 is fixed. Rule 6 asks for no motion after a key. Basis: Inferred.
+- **A2.** After Keep editing, focus likely lands on `body`. The prompt has no trigger, so Radix skips its own focus return (`react-dialog/dist/index.mjs:146-148`). Return focus to the element that had it before the prompt, with `onCloseAutoFocus` at `PanelGuard.tsx:136`. Basis: Inferred. Confirm it in a browser or a test.
+- **A3.** With short content, the bar sits under the form, not at the panel's bottom edge (`sale-ar-1024.png`, `delivery-en-768.png`). `desktop-layout.md:277` says the bar stays at the bottom of the panel. Either let the form column fill the panel from 768 px, or correct the sentence. The design review decides which.
+- **A4.** AgDR-0041 line 54 lists `src/components/PanelParts.tsx`. The file is `src/components/PanelGuard.tsx`. Also add the one-report-per-`Sheet` limit to Consequences (lines 45-50). A second form in one `Sheet` would replace the first form's report.
+- **A5.** The PR body and the build report say 9 of 19 side-panel tests fail before the fix, and 10 pass. `fail-before-side-panel.log` shows 8 fail and 11 pass. Correct the count. The conclusion holds.
+- **A6.** `desktop-layout.md:279` puts the shared prompt "in `ui/sheet.tsx`". It lives in `PanelGuard.tsx`, and `Sheet` renders it.
+- **N1 (nit).** `ui/sheet.tsx` now imports `@/components/PanelGuard` and the message module. A UI primitive then depends on an app component. Move the guard under `components/ui/`, or record the dependency in AgDR-0041.
+- **N2 (nit).** `AppSidebar.tsx:280` passes its own `data-instant`. It wins only because `{...props}` follows the guard's value (`sheet.tsx:123-124`). Add a comment at `sheet.tsx:123` that keeps this order.
+
+Open point 1 (the 16 px gap at 200 % text) is an operator design call. It has no code finding.
+
+### Validation
+
+- **Head.** GitHub reports head `a0ec46d` and base `main` at `4ea9654`. The PR is open and mergeable.
+- **CI.** Local CI comment 7896759219 is CI's result for this head (operator route since 2026-12-14). It reports PASSED in one run at `a0ec46d`. The run covered 162 unit files and 3,619 tests, 1,325 API tests, the build and `tsc`. Lint reports 73 findings in the same 15 files as `main`, none on a changed line. GitHub Actions did not run because of the billing lock, and this review does not count that as red CI.
+- **Tests that I ran.** None. Windows App Control blocks the native binaries that vite and vitest need. This review ran no Docker or database command. So every finding above is Inferred from code, and none is reproduced.
+- **Library source.** I read demo's installed Radix code: `react-use-controllable-state/dist/index.mjs:32-44`, `react-dismissable-layer/dist/index.mjs:42-46, 60-61, 72-73, 104` and `react-dialog/dist/index.mjs:137, 144-148`.
+- **Fail-before logs.** `side-panel.test.tsx` against the `ui/sheet.tsx` of `main`: 8 of 19 tests fail on behaviour. `expense-panel-guard.test.tsx` without the wiring: 3 of 6 fail. The sale block without the wiring: 2 of 4 fail. `panel-guard.test.ts` only fails with "module not found", which proves little. The new tests can fail on the bugs they target.
+- **Shots.** I viewed 2 of the 96 panel shots. I did not view the 390 px pairs, so rule 1 rests on the builder's byte compare.
+- **Call sites.** I read every `Sheet` root in the diff at the head, with its close handler and its Esc and outside handlers.
+- **Fallow.** The CLI is not installed, so the step did not run.
+
+### Verdict
+
+**CHANGES REQUESTED**
+
+B1, B2 and B3 are operator decisions that the code does not meet. Each has a small fix in `PanelGuard.tsx` or in the form wiring, plus a test that fails first. The advisory items do not block. A delta re-review will cover the fix commit.
+
+---
+🤖 Reviewed by Rex (Code Reviewer Agent)
+📌 Reviewed commit: `a0ec46de4e7615f22316567cc5e2f52b676c8195`
+REVIEW
+F="C:/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad/rex113/review-body.md"
+echo "bytes: $(wc -c < "$F")  lines: $(wc -l < "$F")"
+echo "semicolons in prose:"; grep -n ';' "$F" || echo "  none"
+echo "tracker strings:"; grep -n -i -E 'gh (pr|issue)|tracker_' "$F" || echo "  none"
+for h in '## Code Review: PR #113' '**Commit**' '**Scope**' '### Summary' '### Acceptance Criteria' '### Checklist Results' '### Issues Found' '### Validation' '### Verdict' 'Reviewed commit: `a0ec46de4e7615f22316567cc5e2f52b676c8195`'; do grep -qF "$h" "$F" && echo "ok: $h" || echo "MISSING: $h"; done
+echo "head now: $(gh pr view 113 --repo acme/demo --json headRefOid --jq .headRefOid)"

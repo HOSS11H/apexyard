@@ -1,0 +1,297 @@
+D=/c/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad/kan233/review-asm; W=/c/Users/dev/Documents/GitHub/portfolio/workspace/demo/.claude/worktrees/feature-233-assembly; mkdir -p $D/unit $D/api; cd $W
+head_until() { git show $1:$2 | tr -d '\r' | awk -v p="$3" 'index($0,p)==1{exit}{print}'; }
+cat > $D/unit/zz-chk-late.test.ts <<'EOF'
+// The real TanStack Start client fetcher and a real HTTP server, with a short
+// limit. Does a "late answer" ever reach onLateAnswer after the abort?
+import { createServer } from 'node:http'
+import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { expect, it, vi } from 'vitest'
+import type { AddressInfo } from 'node:net'
+import { isSaveTimeout, sendWithTimeout } from '@/components/StockSheetParts'
+import { bookingWrite, createAsksForPayment } from '@/lib/booking-payload'
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+it('N1: a save that commits after the limit never calls onLateAnswer', async () => {
+  const pnpm = join(process.cwd(), 'node_modules/.pnpm')
+  const dir = readdirSync(pnpm).find((d) => d.startsWith('@tanstack+start-client-core@'))!
+  const { serverFnFetcher } = await import(
+    /* @vite-ignore */ pathToFileURL(
+      join(pnpm, dir, 'node_modules/@tanstack/start-client-core/dist/esm/client-rpc/serverFnFetcher.js'),
+    ).href
+  )
+  let commits = 0
+  const server = createServer((_req, res) => {
+    setTimeout(() => {
+      commits++
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ success: true }))
+    }, 600)
+  })
+  await new Promise<void>((r) => server.listen(0, () => r()))
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/f`
+  const call = (signal: AbortSignal) =>
+    serverFnFetcher(url, [{ method: 'POST', data: { a: 1 }, signal }], fetch) as Promise<unknown>
+  // Control: with enough time the same call resolves.
+  const onLate = vi.fn()
+  expect(await sendWithTimeout(call, onLate, 5_000)).toEqual({ success: true })
+  expect(commits).toBe(1)
+  // The limit comes first, then the server commits.
+  const error = await sendWithTimeout(call, onLate, 200).catch((e: unknown) => e)
+  await wait(1_500)
+  console.log('N1', { timeoutWins: isSaveTimeout(error), commits, lateCalls: onLate.mock.calls.length })
+  expect(isSaveTimeout(error)).toBe(true)
+  expect(commits).toBe(2)
+  expect(onLate).not.toHaveBeenCalled()
+  // Control: a send that ignores its signal, as the lane's mocks do.
+  await sendWithTimeout(() => wait(300), onLate, 100).catch(() => undefined)
+  await wait(400)
+  expect(onLate).toHaveBeenCalledTimes(1)
+  server.close()
+})
+
+it('N2: with Clients on, a create without the first payment carries no key', () => {
+  const base = {
+    clientsOn: true, bookingId: null, branchId: 1,
+    values: { customerName: '', customerPhone: '', date: '2036-01-01', startTime: '10:00', endTime: '11:00', paymentMethod: '', status: 'pending', notes: '' },
+    today: '2036-01-01', shownNetCents: 10000, serviceIds: [1], discount: null,
+    employeesOn: false, employeePick: undefined, clientMode: 'locked', clientChoice: null,
+    money: null, createKey: 'KEY',
+  } as never as Parameters<typeof bookingWrite>[0]
+  const paid = bookingWrite({ ...base, payment: { amount: 4000, method: 'cash', paidAt: '2036-01-01', idempotencyKey: 'KEY' } as never })
+  const none = bookingWrite({ ...base, payment: null })
+  expect(createAsksForPayment(paid.data)).toBe(true)
+  expect(createAsksForPayment(none.data)).toBe(false)
+  expect(JSON.stringify(paid.data)).toContain('KEY')
+  expect(JSON.stringify(none.data)).not.toContain('KEY')
+})
+EOF
+{ head_until 835eee1 tests/unit/save-limit-new-booking.test.tsx "describe.each"; cat <<'EOF'
+/** A call that ends as the browser's fetch does: the abort rejects it. */
+const likeFetch = ({ signal }: { signal?: AbortSignal }) => {
+  const layer = async (depth: number): Promise<never> =>
+    depth === 0
+      ? new Promise<never>((_res, rej) =>
+          signal?.addEventListener('abort', () =>
+            rej(new DOMException('aborted', 'AbortError')),
+          ),
+        )
+      : await layer(depth - 1)
+  return layer(4)
+}
+
+describe('check: New booking', () => {
+  it('B1: after the limit the list is never read again', async () => {
+    atWidth(true)
+    create.mockImplementation(likeFetch as never)
+    await sendNewBooking()
+    const invalidated = vi.spyOn(queryClient, 'invalidateQueries')
+    await advance(30_000)
+    await waitFor(() => expect(submitButton().disabled).toBe(false))
+    expect(toastError).toHaveBeenCalledWith(text('save_no_answer_check_list'))
+    await advance(120_000)
+    expect(invalidated).not.toHaveBeenCalled()
+  })
+  it('B2: with a deposit then without one, the same key goes out (Clients off)', async () => {
+    atWidth(true)
+    create.mockImplementation(likeFetch as never)
+    await sendNewBooking({ deposit: '10' })
+    await advance(30_000)
+    await waitFor(() => expect(submitButton().disabled).toBe(false))
+    fireEvent.change(within(dialog()).getByLabelText(text('pre_paid')), { target: { value: '' } })
+    fireEvent.click(submitButton())
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2))
+    const [a, b] = create.mock.calls.map((c) => c[0].data as Record<string, unknown>)
+    expect(b.prePaid).toBe(0)
+    expect(b.idempotencyKey).toBe(a.idempotencyKey)
+  })
+  it('B3: with a deposit, a close and a new opening send another key, with no warning', async () => {
+    atWidth(false)
+    create.mockImplementation(likeFetch as never)
+    await sendNewBooking({ deposit: '10' })
+    await advance(30_000)
+    await waitFor(() => expect(submitButton().disabled).toBe(false))
+    fireEvent.click(within(dialog()).getByRole('button', { name: text('cancel') }))
+    await waitFor(() => expect(isOpen()).toBe(false))
+    fireEvent.click((await screen.findAllByRole('button', { name: text('new_booking') }))[0])
+    await screen.findByRole('dialog')
+    expect(nameField().value).toBe('')
+    fireEvent.change(nameField(), { target: { value: 'Salma Ali' } })
+    await pickTime(0)
+    await pickTime(1)
+    fireEvent.click(await within(dialog()).findByRole('button', { name: /Haircut/ }))
+    fireEvent.change(within(dialog()).getByLabelText(text('pre_paid')), { target: { value: '10' } })
+    fireEvent.click(submitButton())
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2))
+    const [a, b] = create.mock.calls.map((c) => c[0].data as Record<string, unknown>)
+    expect({ ...b, idempotencyKey: 0 }).toEqual({ ...a, idempotencyKey: 0 })
+    expect(b.idempotencyKey).not.toBe(a.idempotencyKey)
+    expect(toastError.mock.calls.map((c) => c[0])).toEqual([text('toast_error')])
+  })
+})
+EOF
+} > $D/unit/zz-chk-booking.test.tsx
+{ head_until b733019 tests/unit/client-settle-sheet.test.tsx "describe('what the Settle"; cat <<'EOF'
+const cornerClose = () =>
+  within(dialog()).getAllByRole<HTMLButtonElement>('button', { name: text('close'), hidden: true })[0]
+describe('check: a dropped change on Settle', () => {
+  const original = window.matchMedia
+  afterEach(() => { window.matchMedia = original })
+  it('S1: after Discard the retry sends the first request again, key and values', async () => {
+    window.matchMedia = ((q: string) => ({ matches: q.includes('768'), addEventListener() {}, removeEventListener() {} })) as never
+    settle.mockRejectedValueOnce(new TypeError('x')).mockResolvedValue(duplicate)
+    setup()
+    await openSheet()
+    fireEvent.change(amountField(), { target: { value: '20' } })
+    await tapSettle(1)
+    await afterAnswer()
+    fireEvent.change(amountField(), { target: { value: '30' } })
+    fireEvent.click(cornerClose())
+    fireEvent.click(await screen.findByRole('button', { name: text('discard_changes') }))
+    await waitFor(() => expect(isOpen()).toBe(false))
+    await openSheet()
+    await tapSettle(2)
+    expect(sent(1)).toEqual(sent(0))
+    await waitFor(() => expect(isOpen()).toBe(false))
+    // The answer was definite: the next opening is fresh and has a new key.
+    await openSheet()
+    expect(amountField().value).toBe('50.00')
+    await tapSettle(3)
+    expect(sent(2).idempotencyKey).not.toBe(sent(0).idempotencyKey)
+  })
+})
+EOF
+} > $D/unit/zz-chk-settle.test.tsx
+{ head_until b733019 tests/unit/employee-payout-sheet.test.tsx "// --- What the sheet sends"; cat <<'EOF'
+describe('check: a dropped change on Payout', () => {
+  it('P1: two dropped changes in a row still leave the first request', async () => {
+    record.mockRejectedValueOnce(new TypeError('x')).mockResolvedValue({ success: true, duplicate: true })
+    setup()
+    await openSheet()
+    typeAmount('20')
+    await tapSave(1)
+    await afterFailure()
+    for (const value of ['30', '40']) {
+      typeAmount(value)
+      await closeSheet()
+      await openSheet()
+      expect(amountField().value).toBe('20')
+    }
+    await tapSave(2)
+    expect(sent(1)).toEqual(sent(0))
+    await waitFor(() => expect(isOpen()).toBe(false))
+    await openSheet()
+    expect(amountField().value).toBe('255.00')
+  })
+})
+EOF
+} > $D/unit/zz-chk-payout.test.tsx
+cat > $D/api/zz-chk-repeat.test.ts <<'EOF'
+import { randomUUID } from 'node:crypto'
+import postgres from 'postgres'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { BranchFixture, callFn, deleteBookingPayments, setStoredFeatures, superCookie, today } from './helpers'
+
+type Result = { success: boolean; error?: string; duplicate?: boolean }
+describe('check: repeats after the limit', () => {
+  let sup: string
+  let fx: BranchFixture
+  let sql: postgres.Sql
+  let service: number
+  let clientId: number
+  let day = 0
+  const nextDay = () => new Date(Date.UTC(2037, 0, 1 + day++)).toISOString().slice(0, 10)
+  const call = (name: string, data: object) => callFn<Result>(sup, 'booking.api.ts', name, 'POST', data)
+  beforeAll(async () => {
+    sup = await superCookie()
+    fx = await BranchFixture.create('chk-repeat')
+    service = await fx.service('Chk A', 10_000)
+    sql = postgres(process.env.DATABASE_URL!, { prepare: false })
+    const [c] = await sql`insert into clients (name, phone, phone_key) values ('Chk', '01009998887', '01000000000') returning id`
+    clientId = c.id as number
+  })
+  afterEach(async () => { await setStoredFeatures(null) })
+  afterAll(async () => {
+    await deleteBookingPayments([fx.id])
+    await sql`delete from bookings where branch_id = ${fx.id}`
+    await sql`delete from clients where id = ${clientId}`
+    await fx.cleanup()
+    await sql.end()
+  })
+  const base = (date: string) => ({ branchId: fx.id, date, startTime: '10:00', endTime: '11:00', status: 'pending', serviceIds: [service] })
+  const count = async (date: string) => {
+    const [r] = await sql`select count(distinct b.id)::int as bookings, count(p.id)::int as payments, coalesce(sum(p.amount), 0)::int as cents
+      from bookings b left join booking_payments p on p.booking_id = b.id where b.branch_id = ${fx.id} and b.date = ${date}`
+    return { bookings: r.bookings, payments: r.payments, cents: r.cents }
+  }
+  const off = async (extra: object = {}) => {
+    const date = nextDay()
+    const r = await call('createBooking', { ...base(date), customerName: 'Off', prePaid: 0, paid: false, idempotencyKey: randomUUID(), ...extra })
+    expect(r.value).toEqual({ success: true })
+    const [b] = await sql`select id from bookings where branch_id = ${fx.id} and date = ${date}`
+    return { id: b.id as number, date }
+  }
+
+  it('A1: Clients on, a paid create, then the same with the first payment off: two bookings', async () => {
+    const date = nextDay()
+    const payment = { amount: 4_000, method: 'cash', paidAt: today(), idempotencyKey: randomUUID() }
+    const a = await call('createBooking', { ...base(date), clientId, payment })
+    const b = await call('createBooking', { ...base(date), clientId })
+    console.log('A1', a.value, a.thrown, b.value, b.thrown, await count(date))
+    expect(await count(date)).toEqual({ bookings: 2, payments: 1, cents: 4000 })
+  })
+  it('A2: Clients off, the same paid create under a new key: two bookings and two payments', async () => {
+    const date = nextDay()
+    const data = { ...base(date), customerName: 'Off', prePaid: 2_000, paid: false, paymentMethod: 'cash' }
+    const a = await call('createBooking', { ...data, idempotencyKey: randomUUID() })
+    const b = await call('createBooking', { ...data, idempotencyKey: randomUUID() })
+    console.log('A2', a.value, b.value, await count(date))
+    expect(await count(date)).toEqual({ bookings: 2, payments: 2, cents: 4000 })
+  })
+  it('A3: Clients off, the same key with the deposit removed: refused, one booking', async () => {
+    const date = nextDay()
+    const data = { ...base(date), customerName: 'Off', prePaid: 2_000, paid: false, paymentMethod: 'cash', idempotencyKey: randomUUID() }
+    await call('createBooking', data)
+    const b = await call('createBooking', { ...data, prePaid: 0 })
+    console.log('A3', b.value, await count(date))
+    expect((await count(date)).bookings).toBe(1)
+  })
+  it('A4: Edit booking, a deposit and paid, three at once: one set of payments', async () => {
+    const { id, date } = await off()
+    const data = { ...base(date), id, customerName: 'Off', prePaid: 2_000, paid: true, paymentMethod: 'cash' }
+    const all = await Promise.all([1, 2, 3].map(() => call('updateBooking', data)))
+    console.log('A4', JSON.stringify(all.map((r) => r.value ?? r.thrown)), await count(date))
+    expect(await count(date)).toEqual({ bookings: 1, payments: 2, cents: 10000 })
+  })
+  it('A5: the card: paid twice at once, status twice, Delete twice', async () => {
+    const { id, date } = await off()
+    const paid = { branchId: fx.id, id, paid: true }
+    const both = await Promise.all([call('toggleBookingPaid', paid), call('toggleBookingPaid', paid)])
+    const again = await call('toggleBookingPaid', paid)
+    console.log('A5 paid', JSON.stringify([...both, again].map((r) => r.value ?? r.thrown)), await count(date))
+    expect(await count(date)).toEqual({ bookings: 1, payments: 1, cents: 10000 })
+    const two = await off()
+    const st = { branchId: fx.id, id: two.id, status: 'confirmed' }
+    const s = [await call('updateBookingStatus', st), await call('updateBookingStatus', st)]
+    const del = { branchId: fx.id, id: two.id }
+    const d = [await call('deleteBooking', del), await call('deleteBooking', del)]
+    console.log('A5 status/delete', JSON.stringify([...s, ...d].map((r) => r.value ?? r.thrown)))
+    expect(d.map((r) => r.value?.success)).toEqual([true, false])
+  })
+})
+EOF
+cat > $D/unit.sh <<'EOF'
+set -eu
+C=demo-228b-build
+MSYS_NO_PATHCONV=1 docker exec -i $C tar -C /w233chk-ans/tests/unit -xf - < "$D/u1.tar"
+MSYS_NO_PATHCONV=1 docker exec -i $C tar -C /w233chk-asm/tests/unit -xf - < "$D/u2.tar"
+MSYS_NO_PATHCONV=1 docker exec $C bash -c 'prlimit --core=1:1 --pid $$
+cd /w233chk-ans; npx vitest run --project unit --reporter=verbose tests/unit/zz-chk-late.test.ts tests/unit/zz-chk-booking.test.tsx > /tmp/chk-u1.txt 2>&1; echo ans-exit $?
+cd /w233chk-asm; npx vitest run --project unit --reporter=verbose tests/unit/zz-chk-settle.test.tsx tests/unit/zz-chk-payout.test.tsx > /tmp/chk-u2.txt 2>&1; echo asm-exit $?
+cat /tmp/chk-u1.txt /tmp/chk-u2.txt | sed "s/\x1b\[[0-9;]*m//g" | grep -E "✓|×|FAIL|N1|Test Files|Tests |Error:|^ +[-+] |❯ tests" | cut -c1-240 | head -70'
+EOF
+(cd $D/unit; tar -cf ../u1.tar zz-chk-late.test.ts zz-chk-booking.test.tsx; tar -cf ../u2.tar zz-chk-settle.test.tsx zz-chk-payout.test.tsx)
+sed -e 's#^R=/w233br#R=/w233chk-ans#' -e 's/demo_test_233rev/demo_test_233chk/' -e '/^cp \/tmp\/zzr-api/d' -e 's#tests/api/booking-repeat-save.test.ts tests/api/zz-review-booking-concurrent.test.ts#tests/api/zz-chk-repeat.test.ts tests/api/booking-repeat-save.test.ts#' -e 's/r233-/chk-/g' -e 's/3277/3279/g' -e 's/grep -E "✓/grep -E "A[1-5] |✓/' $D/../review-sl/in-api.sh > $D/in-api.sh
+grep -n "chk\|3279" $D/in-api.sh; cat $D/../review-sl/api-run.sh; wc -l $D/unit/*; cat $D/solo.log

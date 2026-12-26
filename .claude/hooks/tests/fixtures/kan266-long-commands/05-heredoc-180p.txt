@@ -1,0 +1,194 @@
+cd C:/Users/dev/Documents/GitHub/portfolio/workspace/demo/.claude/worktrees/feature-234-clients-table/tests/unit && 
+HELPER='  const originalMatchMedia = window.matchMedia
+  const atWidth = (wide: boolean) => {
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: query.includes('"'"'768'"'"') ? wide : false,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }) as unknown as MediaQueryList) as typeof window.matchMedia
+  }
+  afterEach(() => {
+    window.matchMedia = originalMatchMedia
+  })'
+cat >> delivery-sheet.test.tsx <<EOF
+
+// --- The side panel from 768 px (KAN-233, D3, B4 A) ---
+
+// A delivery that was sent and got no answer is held by the page and comes
+// back on the next opening. That is not an edit, so the close button from
+// 768 px asks nothing about it. The width is a stand-in for matchMedia.
+describe('the side panel guard and a held delivery (B4 A)', () => {
+$HELPER
+  const cornerClose = () =>
+    inSheet().getAllByRole<HTMLButtonElement>('button', {
+      name: text('close'),
+      hidden: true,
+    })[0]
+
+  it('asks nothing about a delivery that was sent and got no answer, and brings it back', async () => {
+    atWidth(true)
+    record.mockRejectedValue(new Error('network'))
+    setup()
+    await openSheet()
+    await fillDelivery()
+    await tapRecord(1)
+    await afterAnswer()
+    fireEvent.click(cornerClose())
+    await waitFor(() => expect(isOpen()).toBe(false))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+    await waitFor(() => expect(isOpen()).toBe(true))
+    expect(quantityOf(1)).toBe('10')
+  })
+
+  it('asks again for a value changed after the held save', async () => {
+    atWidth(true)
+    record.mockRejectedValue(new Error('network'))
+    setup()
+    await openSheet()
+    await fillDelivery()
+    await tapRecord(1)
+    await afterAnswer()
+    amounts(1, '12', '100')
+    fireEvent.click(cornerClose())
+    expect(await screen.findByText(text('discard_changes_title'))).toBeTruthy()
+  })
+})
+EOF
+cat >> removal-sheet.test.tsx <<EOF
+
+// --- The side panel from 768 px (KAN-233, D3, B4 A) ---
+
+// A removal that was sent and got no answer is held by the page and comes back
+// on the next opening. That is not an edit, so the close button from 768 px
+// asks nothing about it. The width is a stand-in for matchMedia.
+describe('the side panel guard and a held removal (B4 A)', () => {
+$HELPER
+  const cornerClose = () =>
+    inSheet().getAllByRole<HTMLButtonElement>('button', {
+      name: text('close'),
+      hidden: true,
+    })[0]
+
+  it('asks nothing about a removal that was sent and got no answer, and brings it back', async () => {
+    atWidth(true)
+    record.mockRejectedValue(new Error('network'))
+    setup()
+    await openSheet()
+    await fillRemoval()
+    await tapRecord(1)
+    await afterAnswer()
+    fireEvent.click(cornerClose())
+    await waitFor(() => expect(isOpen()).toBe(false))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'open' }))
+    await waitFor(() => expect(isOpen()).toBe(true))
+    expect(quantityField().value).toBe('2')
+  })
+
+  it('asks again for a value changed after the held save', async () => {
+    atWidth(true)
+    record.mockRejectedValue(new Error('network'))
+    setup()
+    await openSheet()
+    await fillRemoval()
+    await tapRecord(1)
+    await afterAnswer()
+    fireEvent.change(quantityField(), { target: { value: '3' } })
+    fireEvent.click(cornerClose())
+    expect(await screen.findByText(text('discard_changes_title'))).toBeTruthy()
+  })
+})
+EOF
+cat >> employee-payout-sheet.test.tsx <<EOF
+
+// --- The side panel from 768 px (KAN-233, D3, B4 A) ---
+
+// A payout that was sent and got no answer is kept for the next opening. That
+// is not an edit, so the close button from 768 px asks nothing about it. The
+// width is a stand-in for matchMedia.
+describe('the side panel guard and a held payout (B4 A)', () => {
+$HELPER
+  const cornerClose = () =>
+    within(dialog()).getAllByRole<HTMLButtonElement>('button', {
+      name: text('close'),
+      hidden: true,
+    })[0]
+
+  it('asks nothing about a payout that was sent and got no answer, and brings it back', async () => {
+    atWidth(true)
+    record.mockRejectedValue(new TypeError('Failed to fetch'))
+    setup()
+    await openSheet()
+    typeAmount('20')
+    await tapSave(1)
+    await afterFailure()
+    fireEvent.click(cornerClose())
+    await waitFor(() => expect(isOpen()).toBe(false))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await openSheet()
+    expect(amountField().value).toBe('20')
+  })
+
+  it('asks again for a value changed after the held save', async () => {
+    atWidth(true)
+    record.mockRejectedValue(new TypeError('Failed to fetch'))
+    setup()
+    await openSheet()
+    typeAmount('20')
+    await tapSave(1)
+    await afterFailure()
+    typeAmount('30')
+    fireEvent.click(cornerClose())
+    expect(await screen.findByText(text('discard_changes_title'))).toBeTruthy()
+  })
+})
+EOF
+cat >> product-sheet.test.tsx <<EOF
+
+// --- The side panel from 768 px (KAN-233, D3, B4 A) ---
+
+// An opening entry that was sent and got no answer is held by the page and
+// comes back on the next opening. That is not an edit, so the close button
+// from 768 px asks nothing about it. The width is a stand-in for matchMedia.
+describe('the side panel guard and a held opening entry (B4 A)', () => {
+$HELPER
+  // The D3 corner close comes first in the DOM.
+  const cornerClose = () =>
+    within(dialog()).getAllByRole<HTMLButtonElement>('button', {
+      name: text('close'),
+      hidden: true,
+    })[0]
+
+  it('asks nothing about an entry that was sent and got no answer, and brings it back', async () => {
+    atWidth(true)
+    record.mockRejectedValue(new Error('network'))
+    setup()
+    await openingForm()
+    fillOpening('10', '95')
+    await tapRecord(1)
+    await afterAnswer()
+    fireEvent.click(cornerClose())
+    await waitFor(() => expect(isOpen()).toBe(false))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    fireEvent.click(screen.getByTestId('reopen'))
+    await openingForm()
+    expect(field(text('stock_field_quantity')).value).toBe('10')
+  })
+
+  it('asks again for a value changed after the held save', async () => {
+    atWidth(true)
+    record.mockRejectedValue(new Error('network'))
+    setup()
+    await openingForm()
+    fillOpening('10', '95')
+    await tapRecord(1)
+    await afterAnswer()
+    fillOpening('12', '95')
+    fireEvent.click(cornerClose())
+    expect(await screen.findByText(text('discard_changes_title'))).toBeTruthy()
+  })
+})
+EOF
+grep -n "afterEach" delivery-sheet.test.tsx | head -2; tail -5 product-sheet.test.tsx

@@ -310,7 +310,14 @@ is_migration_path() {
   local path="$1"
   local match bare
 
-  match=$(_rmt_path_for_migration_match "$path")
+  # KAN-266: the value of $(_rmt_path_for_migration_match "$path"), without
+  # a subshell. That function prints PATH or ./PATH. Only a path that ends
+  # in a newline loses bytes to $(...), so only that one still runs it.
+  case "$path" in
+    *$'\n') match=$(_rmt_path_for_migration_match "$path") ;;
+    /*|~*|./*) match="$path" ;;
+    *) match="./$path" ;;
+  esac
   bare="$path"
   case "$bare" in
     ./*) bare="${bare#./}" ;;

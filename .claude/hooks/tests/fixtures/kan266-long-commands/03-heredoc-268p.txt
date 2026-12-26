@@ -1,0 +1,152 @@
+S=C:/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad/kan-46/traffic
+export MSYS_NO_PATHCONV=1
+cat > $S/scripts/lib.mjs <<'E'
+import fs from 'node:fs'
+import postgres from 'postgres'
+import { randomUUID } from 'node:crypto'
+import zlib from 'node:zlib'
+export const BASES = (process.env.BASES || 'http://localhost:3000').split(',')
+export const DB = process.env.DB || 'demo50k'
+export const day = (o = 0) => new Date(Date.now() + o * 864e5 + 2 * 36e5).toISOString().slice(0, 10)
+export const sqlc = (max = 1) => postgres(`postgresql://demo:demo@localhost:5432/${DB}`, { max, prepare: false, onnotice: () => {}, connection: { application_name: 'kan46-monitor' } })
+const enc = (v, c) => v === undefined ? { t: 2, s: 1 } : v === null ? { t: 2, s: 0 } : typeof v === 'number' ? { t: 0, s: v } : typeof v === 'string' ? { t: 1, s: v } : Array.isArray(v) ? { t: 9, i: c.i++, a: v.map((x) => enc(x, c)), o: 0 } : (() => { const i = c.i++; return { t: 10, i, p: { k: Object.keys(v), v: Object.values(v).map((x) => enc(x, c)) }, o: 0 } })()
+export const ser = (data) => JSON.stringify({ t: enc({ data }, { i: 0 }), f: 127, m: [] })
+const A = JSON.parse(fs.readFileSync('/work/actions-demo50k.json'))
+const find = (act, i = 0) => A[act].filter((r) => r.kind === 'fn')[i]
+const id = (r) => r.url.split('?')[0]
+const FN = { ctx: id(find('sign_in', 1)), services: id(find('create_form_open', 0)), empOptions: id(find('create_form_open', 1)), dayList: id(find('bookings_calendar')), detail: id(find('open_booking')), payments: id(find('open_booking_payments')), search: id(find('create_client_search')), slot: id(find('create_pick_slot')), create: id(find('create_submit', 0)), status: id(find('change_status', 0)), pay: id(find('payment_submit', 0)), clients: id(find('clients_list')), client: id(find('client_page')), stats: id(find('statistics_month')), employees: id(find('employees_list')), employee: id(find('employee_page')), invSummary: id(find('inventory', 0)), invProducts: id(find('inventory', 1)), invSales: id(find('inventory_sales')), accounting: id(find('inventory_accounting')), expenses: id(find('expenses')) }
+const POST = new Set(['create', 'status', 'pay', 'search', 'clients'])
+const H = { accept: 'application/x-tss-framed, application/x-ndjson, application/json', 'x-tsr-serverfn': 'true' }
+let rr = 0
+export async function hit(cookie, name, data, opt = {}) {
+  const base = BASES[rr++ % BASES.length]; let url, init
+  if (name === 'doc') { url = base + (data ?? '/en/bookings'); init = { headers: { accept: 'text/html', cookie } } }
+  else if (name === 'signin') { url = base + '/api/auth/sign-in/email'; init = { method: 'POST', headers: { 'content-type': 'application/json', origin: 'http://localhost:3000' }, body: JSON.stringify(data) } }
+  else { const p = data === undefined ? null : ser(data); const post = POST.has(name); url = base + FN[name] + (p && !post ? '?payload=' + encodeURIComponent(p) : ''); init = post ? { method: 'POST', headers: { ...H, 'content-type': 'application/json', origin: 'http://localhost:3000', cookie }, body: p } : { headers: { ...H, cookie } } }
+  const t = performance.now(); let ok = true, err = null, buf = Buffer.alloc(0), res
+  try { res = await fetch(url, { ...init, signal: AbortSignal.timeout(60000) }); buf = Buffer.from(await res.arrayBuffer()); if (res.status >= 400) { ok = false; err = 'http' + res.status } } catch (e) { ok = false; err = (e.cause?.code || e.name || 'err') }
+  const ms = performance.now() - t; const text = opt.text || !ok || /^(create|pay|status)$/.test(name) ? buf.toString() : null
+  if (ok && text && /"k":\["success","error"/.test(text)) { ok = false; err = 'refused:' + (text.match(/"s":"([a-z_]+)"/)?.[1]) }
+  if (!ok && process.env.DEBUG) console.log(name, err, text?.slice(0, 400))
+  return { name, ms, ok, err, bytes: buf.length, buf, text, res }
+}
+export const br = (b) => zlib.brotliCompressSync(b, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } }).length
+export const gz = (b) => zlib.gzipSync(b).length
+export const uuid = randomUUID
+export const newBooking = (clientId, d, h) => ({ branchId: 1, date: d, startTime: `${h}:00`, endTime: `${h + 1}:00`, notes: undefined, today: day(), shownNetCents: 50000, status: 'pending', serviceIds: [1, 2], discountKind: null, discountValue: null, clientId })
+export const payment = (id) => ({ branchId: 1, bookingId: id, amount: 50000, method: 'cash', today: day(), paidAt: day(), note: undefined, idempotencyKey: uuid() })
+export async function probes() { let o = { cpuUs: 0, dbIn: 0, dbOut: 0, open: 0, peak: 0, connects: 0, rss: 0 }; for (let i = 0; i < BASES.length; i++) { const r = await (await fetch(`http://localhost:${3999 + i}/s`)).json(); for (const k in o) o[k] += r[k] } return o }
+export async function resetPeaks() { for (let i = 0; i < BASES.length; i++) await fetch(`http://localhost:${3999 + i}/reset`) }
+export const pct = (a, p) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return +s[Math.min(s.length - 1, Math.ceil(p * s.length) - 1)].toFixed(1) }
+export async function dbCpu(sql) { const t = (await sql`select pg_read_file('/sys/fs/cgroup/cpu.stat') t`)[0].t; const g = (k) => +t.match(new RegExp(k + ' (\\d+)'))[1]; const x = (await sql`select sum(total_exec_time)::float8 e, sum(calls)::int c from pg_stat_statements`)[0]; return { usage: g('usage_usec'), thr: g('nr_throttled'), per: g('nr_periods'), exec: x.e, calls: x.c } }
+export const cookies = () => JSON.parse(fs.readFileSync(`/work/cookies-${DB}.json`))
+E
+cat > $S/scripts/signin.mjs <<'E'
+import fs from 'node:fs'
+import { hit, DB } from './lib.mjs'
+const out = []
+for (let i = 1; i <= 40; i++) { const r = await hit('', 'signin', { email: `load${i}@salon.test`, password: 'pw-0000' }); if (!r.ok) throw new Error('signin ' + r.err + r.text); out.push(r.res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ')) }
+fs.writeFileSync(`/work/cookies-${DB}.json`, JSON.stringify(out)); console.log('signed in', out.length)
+E
+cat > $S/scripts/bench.mjs <<'E'
+// One request at a time. N measured calls per endpoint after W warm-up calls.
+import { hit, day, sqlc, DB, br, gz, newBooking, payment, probes, pct, dbCpu, cookies } from './lib.mjs'
+import fs from 'node:fs'
+const [, , label, Ns] = process.argv; const N = +(Ns || 30), W = 6
+const ck = cookies()[0]; const sql = sqlc()
+const cl = (await sql`select client_id id from bookings where date between current_date-12 and current_date and client_id is not null group by 1 order by count(*) desc, 1 limit 40`).map((r) => r.id)
+const bk = (await sql`select id from bookings where date between current_date-10 and current_date order by id limit 60`).map((r) => r.id)
+const mStart = day().slice(0, 8) + '01', yStart = day().slice(0, 5) + '01-01'
+let made = []
+const E = {
+  doc_open_app: () => ['doc'], doc_login: () => ['doc', '/en/login'], app_context: () => ['ctx', undefined],
+  day_list: (i) => ['dayList', { branchId: 1, date: day(-(i % 10)) }], booking_detail: (i) => ['detail', { branchId: 1, id: bk[i % bk.length] }], booking_payments: (i) => ['payments', { branchId: 1, bookingId: bk[i % bk.length] }],
+  services: () => ['services', { branchId: 1 }], employee_options: () => ['empOptions', { branchId: 1 }], client_search: (i) => ['search', { branchId: 1, query: ['Sara Ad', 'Nour', 'Laila G', '0101', 'Dina K'][i % 5] }],
+  slot_check: () => ['slot', { branchId: 1, date: day(), startTime: '16:00', endTime: '17:00', excludeId: undefined }],
+  create_booking: (i) => ['create', newBooking(cl[i % cl.length], day(20 + (i % 9)), 10 + (i % 9))],
+  change_status: (i) => ['status', { branchId: 1, id: made[i], status: 'confirmed' }], take_payment: (i) => ['pay', payment(made[i])],
+  clients_list: () => ['clients', { branchId: 1, today: day(), page: 1 }], client_page: (i) => ['client', { branchId: 1, id: cl[i % cl.length], today: day(), page: 1 }],
+  statistics_month: () => ['stats', { from: mStart, to: day(), branchId: 1 }], statistics_year: () => ['stats', { from: yStart, to: day(), branchId: 1 }],
+  employees: () => ['employees', { branchId: 1 }], employee_page: (i) => ['employee', { branchId: 1, id: 1 + (i % 8), from: mStart, to: day() }],
+  inventory_summary: () => ['invSummary', { branchId: 1 }], inventory_products: () => ['invProducts', { branchId: 1, status: 'active' }], inventory_sales: () => ['invSales', { branchId: 1, kind: 'sale', before: null }], stock_accounting: () => ['accounting', { branchId: 1, from: mStart, to: day(), today: day() }], expenses: () => ['expenses', { branchId: 1, date: day() }],
+  sign_in: () => ['signin', { email: 'load2@salon.test', password: 'pw-0000' }],
+}
+const out = {}
+for (const [n, f] of Object.entries(E)) {
+  if (n === 'change_status') made = (await sql`select id from bookings where created_by_user_id='loadstaff1' and status='pending' and not paid order by id desc limit 100`).map((r) => r.id)
+  for (let i = 0; i < W; i++) await hit(ck, ...f(i))
+  const p0 = await probes(), d0 = await dbCpu(sql); const ms = [], raw = [], b = [], g = []; let bad = 0, err
+  for (let i = W; i < W + N; i++) { const r = await hit(ck, ...f(i)); ms.push(r.ms); raw.push(r.bytes); b.push(r.buf); if (!r.ok) { bad++; err = r.err } }
+  const p1 = await probes(), d1 = await dbCpu(sql); const avg = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length)
+  out[n] = { n: N, bad, err, p50: pct(ms, .5), p95: pct(ms, .95), max: pct(ms, 1), raw: avg(raw), br: avg(b.map(br)), gz: avg(b.map(gz)), dbIn: Math.round((p1.dbIn - p0.dbIn) / N), dbOut: Math.round((p1.dbOut - p0.dbOut) / N), appCpuMs: +((p1.cpuUs - p0.cpuUs) / 1000 / N).toFixed(2), dbCpuMs: +((d1.usage - d0.usage) / 1000 / N).toFixed(2), dbExecMs: +((d1.exec - d0.exec) / N).toFixed(2), queries: +((d1.calls - d0.calls) / N).toFixed(1) }
+}
+fs.appendFileSync('/work/bench.jsonl', JSON.stringify({ label, db: DB, at: new Date().toISOString(), out }) + '\n')
+console.log('BENCH', label, DB); for (const [n, o] of Object.entries(out)) console.log(n.padEnd(20), `p50 ${o.p50} p95 ${o.p95} raw ${o.raw} br ${o.br} gz ${o.gz} dbIn ${o.dbIn} dbOut ${o.dbOut} appCPU ${o.appCpuMs} dbCPU ${o.dbCpuMs} exec ${o.dbExecMs} q ${o.queries}${o.bad ? ` BAD ${o.bad} ${o.err}` : ''}`)
+await sql.end(); process.exit(0)
+E
+cat > $S/scripts/load.mjs <<'E'
+// Closed-loop load. node load.mjs <label> <users> <seconds> [thinkMean]
+import { hit, day, sqlc, DB, newBooking, payment, probes, resetPeaks, pct, dbCpu, cookies, BASES } from './lib.mjs'
+import fs from 'node:fs'
+const [, , label, U, SEC, TM] = process.argv; const users = +U, secs = +SEC, think = +(TM || 8), warm = 8
+const cks = cookies(); const sql = sqlc(), mon = sqlc()
+const cl = (await sql`select client_id id from bookings where date between current_date-12 and current_date and client_id is not null group by 1 limit 300`).map((r) => r.id)
+const bk = (await sql`select id from bookings where date between current_date-3 and current_date`).map((r) => r.id)
+const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000)); const R = (a) => a[Math.floor(Math.random() * a.length)]
+const T0 = Date.now(); let recording = false, stop = false; const rec = [], steps = []
+const mS = day().slice(0, 8) + '01', yS = day().slice(0, 5) + '01-01'
+const MIX = { list: 26, open: 20, create: 12, status: 9, pay: 10, clients: 5, client: 6, statsMonth: 2, statsYear: 1, employees: 2, inventory: 4, reload: 3 } // share of staff steps, an assumption
+const bag = Object.entries(MIX).flatMap(([k, n]) => Array(n).fill(k))
+async function user(u) {
+  const ck = cks[u % cks.length]; const mine = []; const tk = (m = think) => sleep(m * (0.5 + Math.random())) // uniform 0.5x to 1.5x the mean
+  const h = async (n, d, o) => { const r = await hit(ck, n, d, o); if (recording) rec.push([n === 'stats' ? (d.from === yS ? 'statsYear' : 'statsMonth') : n, r.ms, r.ok ? 0 : r.err, r.bytes]); return r }
+  const step = async (name, f) => { const t = performance.now(); const r = await f(); if (recording) steps.push([name, performance.now() - t]); return r }
+  const dl = (d = day()) => h('dayList', { branchId: 1, date: d }, { text: true })
+  await sleep(Math.random() * think)
+  while (!stop) {
+    let k = R(bag); if ((k === 'pay' || k === 'status') && !mine.length) k = 'open'
+    if (k === 'list') await step(k, () => dl(day(R([0, 0, 0, 1, -1, 0]))))
+    else if (k === 'open') await step(k, () => h('detail', { branchId: 1, id: R(bk) }))
+    else if (k === 'create') {
+      await step('createForm', () => Promise.all([h('services', { branchId: 1 }), h('empOptions', { branchId: 1 })])); await tk(think / 2)
+      await step('clientSearch', () => h('search', { branchId: 1, query: R(['Sara', 'Nour', 'Laila', 'Dina', 'Mona', 'Aya']) + ' ' + R(['A', 'G', 'K', 'M']) })); await tk(think / 2)
+      const d = day(R([0, 1, 1])), hr = R([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]); await step('slotCheck', () => h('slot', { branchId: 1, date: d, startTime: `${hr}:00`, endTime: `${hr + 1}:00`, excludeId: undefined })); await tk(think / 2)
+      await step('createSubmit', async () => { const r = await h('create', newBooking(R(cl), d, hr)); if (!r.ok) return; const [l] = await Promise.all([dl(d), h('empOptions', { branchId: 1 })]); const ids = [...(l.text || '').matchAll(/"k":\["id","startTime"[^\]]*\],"v":\[\{"t":0,"s":(\d+)\}/g)].map((m) => +m[1]); if (ids.length) mine.push(Math.max(...ids)) })
+    } else if (k === 'status') { const id = R(mine); await step('changeStatus', async () => { await h('status', { branchId: 1, id, status: 'confirmed' }); await Promise.all([dl(), h('detail', { branchId: 1, id })]) }) }
+    else if (k === 'pay') { const id = mine.shift(); await step('paymentsView', () => h('payments', { branchId: 1, bookingId: id })); await tk(think / 2); await step('takePayment', async () => { await h('pay', payment(id)); await h('payments', { branchId: 1, bookingId: id }); await Promise.all([dl(), h('payments', { branchId: 1, bookingId: id }), h('detail', { branchId: 1, id })]) }) }
+    else if (k === 'clients') await step(k, () => h('clients', { branchId: 1, today: day(), page: 1 }))
+    else if (k === 'client') await step(k, () => h('client', { branchId: 1, id: R(cl), today: day(), page: 1 }))
+    else if (k === 'statsMonth') await step(k, () => h('stats', { from: mS, to: day(), branchId: 1 }))
+    else if (k === 'statsYear') await step(k, () => h('stats', { from: yS, to: day(), branchId: 1 }))
+    else if (k === 'employees') await step(k, () => h('employees', { branchId: 1 }))
+    else if (k === 'inventory') await step(k, () => Promise.all([h('invSummary', { branchId: 1 }), h('invProducts', { branchId: 1, status: 'active' })]))
+    else if (k === 'reload') await step(k, async () => { await h('doc'); await dl() })
+    await tk()
+  }
+}
+let peakConn = 0, peakActive = 0
+const watch = (async () => { while (!stop) { try { const r = (await mon`select count(*)::int c, count(*) filter (where state<>'idle')::int a from pg_stat_activity where datname=current_database() and application_name<>'kan46-monitor'`)[0]; if (recording) { peakConn = Math.max(peakConn, r.c); peakActive = Math.max(peakActive, r.a) } } catch {} await sleep(1) } })()
+const us = Array.from({ length: users }, (_, i) => user(i))
+await sleep(warm); await resetPeaks(); const p0 = await probes(), d0 = await dbCpu(sql); recording = true; const t0 = Date.now()
+await sleep(secs); recording = false; const el = (Date.now() - t0) / 1000; const p1 = await probes(), d1 = await dbCpu(sql); stop = true
+await Promise.race([Promise.all(us), sleep(30)])
+const grp = (a) => { const g = {}; for (const [n, ms] of a) (g[n] ??= []).push(ms); return Object.fromEntries(Object.entries(g).map(([k, v]) => [k, { n: v.length, p50: pct(v, .5), p95: pct(v, .95), max: pct(v, 1) }])) }
+const ms = rec.map((r) => r[1]); const errs = {}; for (const r of rec) if (r[2]) errs[r[0] + ':' + r[2]] = (errs[r[0] + ':' + r[2]] || 0) + 1
+const o = { label, db: DB, users, think, secs: el, at: new Date().toISOString(), instances: BASES.length, reqs: rec.length, rps: +(rec.length / el).toFixed(2), p50: pct(ms, .5), p95: pct(ms, .95), p99: pct(ms, .99), max: pct(ms, 1), errs, errPct: +(100 * rec.filter((r) => r[2]).length / Math.max(1, rec.length)).toFixed(2), stepP50: pct(steps.map((s) => s[1]), .5), stepP95: pct(steps.map((s) => s[1]), .95), peakConn, peakActive, appPeakSockets: p1.peak, dbCores: +((d1.usage - d0.usage) / 1e6 / el).toFixed(3), dbThrottledPct: +(100 * (d1.thr - d0.thr) / Math.max(1, d1.per - d0.per)).toFixed(1), appCpuPerReqMs: +((p1.cpuUs - p0.cpuUs) / 1000 / Math.max(1, rec.length)).toFixed(2), appCores: +((p1.cpuUs - p0.cpuUs) / 1e6 / el).toFixed(3), dbInPerReq: Math.round((p1.dbIn - p0.dbIn) / Math.max(1, rec.length)), rssMb: Math.round(p1.rss / 1048576), ep: grp(rec), steps: grp(steps) }
+fs.appendFileSync('/work/load.jsonl', JSON.stringify(o) + '\n')
+console.log(`LOAD ${label} ${DB} u=${users} rps=${o.rps} p50=${o.p50} p95=${o.p95} p99=${o.p99} max=${o.max} err=${o.errPct}% ${JSON.stringify(errs)} conn=${peakConn} act=${peakActive} dbCores=${o.dbCores} thr=${o.dbThrottledPct}% appCores=${o.appCores} dayList p95=${o.ep.dayList?.p95} create p95=${o.ep.create?.p95} statsY p95=${o.ep.statsYear?.p95}`)
+process.exit(0)
+E
+for f in lib signin bench load; do docker cp $S/scripts/$f.mjs kan46-load:/work/; done
+for db in demo1k demo50k; do base=base${db#demo}
+ docker exec kan46-app pkill -f output/server/index.mjs
+ docker exec kan46-db psql -U demo -d demo -q -c "drop database if exists $db with (force)" -c "create database $db template $base"
+ docker exec kan46-db psql -U demo -d $db -q -c "create extension if not exists pg_stat_statements" -c "update license_state set last_attempt_at=null"
+ docker exec -d kan46-app bash -c "bash /work/start-app.sh $db > /work/start.log 2>&1"; sleep 9
+ docker exec -w /work -e DB=$db kan46-load node signin.mjs
+ docker exec kan46-app pkill -f output/server/index.mjs; sleep 1
+ docker exec kan46-db psql -U demo -d demo -q -c "drop database $base with (force)" -c "create database $base template $db"
+done
+docker exec -d kan46-app bash -c "bash /work/start-app.sh demo50k > /work/start.log 2>&1"; sleep 9
+docker exec -w /work -e DB=demo50k kan46-load node bench.mjs smoke 6
+docker exec -w /work -e DB=demo50k -e DEBUG=1 kan46-load node load.mjs smoke 10 20 3 | tail -15

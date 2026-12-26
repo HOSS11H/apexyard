@@ -62,7 +62,21 @@ _path_plain() {
 _path_dirname_to() {
   local __pdn_p="$2" __pdn_s
   if ! _path_plain "$__pdn_p"; then
-    __pdn_s=$(dirname "$__pdn_p")
+    # KAN-266: dirname reads only its argument, so under bash its answer
+    # is cached per path (_path_memo, below). A long command can name the
+    # same such path many times. An argument that starts with `-` makes
+    # dirname print an error on each call, so it is not cached: with one
+    # operand that does not, dirname writes nothing to stderr.
+    case "$__pdn_p" in
+      -*) __pdn_s=$(dirname "$__pdn_p") ;;
+      *)
+        if [ -n "${BASH_VERSION:-}" ]; then
+          _path_memo __pdn_s "dn|$__pdn_p" dirname "$__pdn_p"
+        else
+          __pdn_s=$(dirname "$__pdn_p")
+        fi
+        ;;
+    esac
     printf -v "$1" '%s' "$__pdn_s"
     return 0
   fi
@@ -83,7 +97,18 @@ _path_dirname_to() {
 _path_basename_to() {
   local __pbn_p="$2" __pbn_s
   if ! _path_plain "$__pbn_p"; then
-    __pbn_s=$(basename "$__pbn_p")
+    # KAN-266: cached per path under bash, as in _path_dirname_to, and
+    # not for an argument that starts with `-`.
+    case "$__pbn_p" in
+      -*) __pbn_s=$(basename "$__pbn_p") ;;
+      *)
+        if [ -n "${BASH_VERSION:-}" ]; then
+          _path_memo __pbn_s "bn|$__pbn_p" basename "$__pbn_p"
+        else
+          __pbn_s=$(basename "$__pbn_p")
+        fi
+        ;;
+    esac
     printf -v "$1" '%s' "$__pbn_s"
     return 0
   fi
@@ -204,6 +229,115 @@ _bash_drive_word_is_plain() {
   esac
   return 0
 }
+
+# KAN-266: lookup cache and in-shell forms for the per-target path work.
+#
+# A long Bash command can name dozens of write targets. The ticket and
+# migration gates judge each one, and each judgment resolves paths through
+# several nested $(...) calls and the same few lookups: the physical form of
+# a directory (`cd D && pwd -P`) and its git top level. On Git for Windows
+# each subshell and each program costs a process start.
+#
+# _path_memo VAR KEY FUNC ARG... stores in VAR the value of $(FUNC ARG...)
+# and returns FUNC's status. A later call with the same KEY reuses both. The
+# KEY must hold every input the lookup reads: its arguments, and $PWD when
+# it reads the file system (dirname and basename read only the path). The
+# directories and repositories a lookup reads do not change while a hook
+# runs, and the hooks write none of them. A subshell inherits the table, so
+# a nested $(...) call also reuses what the calling shell found. The tables
+# are indexed arrays, because bash 3.2 has no associative arrays. Bash only.
+_PATH_MEMO_K=()
+_PATH_MEMO_V=()
+_PATH_MEMO_R=()
+_path_memo() {
+  local __pm_var="$1" __pm_key="$2" __pm_i=0 __pm_out __pm_rc
+  shift 2
+  while [ "$__pm_i" -lt "${#_PATH_MEMO_K[@]}" ]; do
+    if [ "${_PATH_MEMO_K[$__pm_i]}" = "$__pm_key" ]; then
+      printf -v "$__pm_var" '%s' "${_PATH_MEMO_V[$__pm_i]}"
+      return "${_PATH_MEMO_R[$__pm_i]}"
+    fi
+    __pm_i=$((__pm_i + 1))
+  done
+  __pm_out=$("$@")
+  __pm_rc=$?
+  _PATH_MEMO_K[__pm_i]=$__pm_key
+  _PATH_MEMO_V[__pm_i]=$__pm_out
+  _PATH_MEMO_R[__pm_i]=$__pm_rc
+  printf -v "$__pm_var" '%s' "$__pm_out"
+  return "$__pm_rc"
+}
+
+# The lookups, exactly as the callers ran them inside $(...). Keys:
+# pwdP|$PWD|DIR, pwdP.|$PWD, top|$PWD|DIR, top.|$PWD, gd|$PWD|DIR,
+# gcd|$PWD|DIR and br|$PWD|DIR. _path_dirname_to and _path_basename_to use
+# dn|PATH and bn|PATH.
+_path_physical_dir() { cd "$1" 2>/dev/null && pwd -P; }
+_path_pwd_physical() { pwd -P 2>/dev/null; }
+_path_git_toplevel() { git -C "$1" rev-parse --show-toplevel 2>/dev/null; }
+_path_git_toplevel_here() { git rev-parse --show-toplevel 2>/dev/null; }
+_path_git_dir_abs() { git -C "$1" rev-parse --absolute-git-dir 2>/dev/null; }
+_path_git_common_dir_abs() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
+_path_git_branch() { git -C "$1" branch --show-current 2>/dev/null; }
+
+# _path_cs_to VAR: give VAR the value that $(printf '%s' "$VAR") has. A _to
+# form sets VAR to what its printing form prints. A caller that read the
+# printing form through $(...) lost the trailing newlines (and, on Git for
+# Windows, a carriage return before them). Only a value that ends in a
+# newline changes, so only then does this start a subshell.
+_path_cs_to() {
+  local __pcs_v
+  case "${!1}" in
+    *$'\n')
+      __pcs_v=$(printf '%s' "${!1}")
+      printf -v "$1" '%s' "$__pcs_v"
+      ;;
+  esac
+}
+
+# _resolve_real_path_to VAR PATH: VAR gets what _resolve_real_path prints.
+# The same steps, with the physical-directory lookups cached.
+_resolve_real_path_to() {
+  local __rrp_var="$1" __rrp_p="$2" __rrp_dir __rrp_tail="" __rrp_up __rrp_base __rrp_parent
+  printf -v "$__rrp_var" '%s' ''
+  [ -n "$__rrp_p" ] || return 0
+  __rrp_dir="$__rrp_p"
+  while [ -n "$__rrp_dir" ] && [ "$__rrp_dir" != "/" ] && [ ! -e "$__rrp_dir" ]; do
+    _path_basename_to __rrp_base "$__rrp_dir"
+    if [ -z "$__rrp_tail" ]; then
+      __rrp_tail="$__rrp_base"
+    else
+      __rrp_tail="$__rrp_base/$__rrp_tail"
+    fi
+    _path_dirname_to __rrp_up "$__rrp_dir"; [ "$__rrp_up" = "$__rrp_dir" ] && break; __rrp_dir="$__rrp_up"
+  done
+  if [ ! -e "$__rrp_dir" ]; then
+    return 0
+  fi
+  if [ -d "$__rrp_dir" ]; then
+    _path_memo __rrp_dir "pwdP|$PWD|$__rrp_dir" _path_physical_dir "$__rrp_dir"
+  else
+    _path_dirname_to __rrp_up "$__rrp_dir"
+    _path_memo __rrp_parent "pwdP|$PWD|$__rrp_up" _path_physical_dir "$__rrp_up"
+    if [ -n "$__rrp_parent" ]; then
+      _path_basename_to __rrp_base "$__rrp_dir"
+      __rrp_dir="$__rrp_parent/$__rrp_base"
+    else
+      __rrp_dir=""
+    fi
+  fi
+  [ -n "$__rrp_dir" ] || return 0
+  if [ -n "$__rrp_tail" ]; then
+    case "$__rrp_dir" in
+      /) printf -v "$__rrp_var" '/%s' "$__rrp_tail" ;;
+      *) printf -v "$__rrp_var" '%s/%s' "$__rrp_dir" "$__rrp_tail" ;;
+    esac
+  else
+    printf -v "$__rrp_var" '%s' "$__rrp_dir"
+  fi
+  return 0
+}
+
 # Resolve directory links in PATH without depending on GNU coreutils.
 # Walk up to the nearest existing ancestor, physically resolve its directory
 # (`pwd -P` follows links), then append the remaining tail literally.
@@ -218,6 +352,15 @@ _bash_drive_word_is_plain() {
 # ~/link-into-repo → the ops fork) would compare as "outside" the repo
 # under a naive string-prefix check, silently bypassing the gate.
 _resolve_real_path() {
+  # KAN-266: under bash, run the in-shell form above, which caches the
+  # physical-directory lookups. Other shells (zsh sources this file through
+  # _lib-git-hooks-path.sh) keep the steps below.
+  if [ -n "${BASH_VERSION:-}" ]; then
+    local __rrp_out=""
+    _resolve_real_path_to __rrp_out "$1"
+    printf '%s' "$__rrp_out"
+    return 0
+  fi
   local p="$1" dir tail="" up base
   [ -n "$p" ] || return 0
   dir="$p"

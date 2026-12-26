@@ -1,0 +1,27 @@
+S="C:/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad"
+K="$S/kan235"
+W="C:/Users/dev/Documents/GitHub/portfolio/workspace/demo/.claude/worktrees/feature-232-page-widths"
+V="$K/verify"
+{
+echo "=== RECOUNT TAIL"; sed -n '/^== sales-desk/,$p' "$V/recount.txt"
+echo "=== BATCH2 SYMBOLS"; sed -n '/^== D3 symbols/,$p' "$V/batch2.txt" | cut -d: -f2- | head -60
+echo "=== D3 tests naming inventory"; grep -nE 'inventory\.(index|suppliers)|panel-wiring' "$V/batch2.txt" | cut -c1-220
+echo "=== PANEL WIRING"; git -C "$W" cat-file -e feature/KAN-233-side-panels:tests/unit/panel-wiring.test.ts && echo exists || echo "not at local D3 head"; git -C "$W" show feature/KAN-233-side-panels:tests/unit/panel-wiring.test.ts 2>/dev/null | head -120
+echo "=== MAIN MOVE"; git -C "$W" diff --stat 4ea9654 8438b63
+for r in 8438b63; do git -C "$W" merge-tree --write-tree --messages HEAD $r | tail -5; echo "merge with main exit ${PIPESTATUS[0]}"; done
+echo "=== MERGE-BASE"; git -C "$W" merge-base HEAD feature/KAN-233-side-panels
+echo "=== ShellProvider at b1a3d02"; git -C "$W" show b1a3d02:src/components/ShellProvider.tsx | sed -n '50,58p'
+echo "=== BUILD CHECK"; cat "$K/docker/logs/m8-build-check.log"; cat "$K/docker/logs/m8-serve-4398.log" "$K/docker/logs/m8-serve-4397.log"; grep -h 'build check' "$K"/shots/d5/measure/run-*.log | sort | uniq -c
+echo "=== M8 OUT"; head -c 1800 "$K/docker/logs/measure8.out"; cat "$K/docker/logs/m8-cleanup.log" "$K/docker/logs/m8-counts-before.log"
+echo "=== RED1"; sed 's/\x1b\[[0-9;]*m//g' "$K/docker/logs/red1.log" | grep -E 'Tests |FAIL|×' | head
+echo "=== G6RED"; sed 's/\x1b\[[0-9;]*m//g' "$K/docker/logs/g6-red.log" | grep -E 'Tests |FAIL|×|deeply equal' | head -20
+echo "=== RED5 logs"; grep -rlE '(5 failed)' "$K" --include=*.log --include=*.txt --include=*.out 2>/dev/null | head
+echo "=== PR111 totals"; sed 's/\x1b\[[0-9;]*m//g' "$S/local-ci/pr111-r4.log" | grep -E '^ *(Test Files|Tests) '
+echo "=== TRAILERS"; grep -cE '^Co-Authored-By: Claude Opus 5.5 <user@example.com>' "$V/messages.txt"; grep -E '^(Refs|Co-Auth)' "$V/messages.txt" | sort | uniq -c
+echo "=== NEW KEYS"; git -C "$W" diff 4ea9654 HEAD -- messages | grep -E '^[+-] '
+echo "=== RECORDS"; ls -R "$K/records" | head -40
+echo "=== SHOTS TIMES"; ls -la --time-style=full-iso "$K/shots/d5" | awk '{print $6,substr($7,1,8),$5,$9}' | grep -vE '\.png$'; ls -la --time-style=full-iso "$K/shots/d5" | awk '{print substr($7,1,8),$9}' | grep -E 'png' | sort | awk '{print substr($1,1,5)}' | uniq -c
+cat "$K/shots/d5/phone-compare.json" | head -c 1200
+echo; echo "=== MATRIX"; grep -ciE 'pass' "$K/shots/d5/matrix-table.md"; head -14 "$K/shots/d5/matrix-table.md"
+} > "$V/batch3.txt" 2>&1
+head -c 29500 "$V/batch3.txt"

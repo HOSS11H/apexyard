@@ -1,0 +1,127 @@
+cd C:/Users/dev/Documents/GitHub/apexyard || exit 1
+OPS_ROOT=""
+PIN_FILE="${APEXYARD_OPS_PIN_DIR:-$HOME/.claude/apexyard}/ops-root-${CLAUDE_CODE_SESSION_ID:-}"
+[ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && [ -f "$PIN_FILE" ] && IFS= read -r OPS_ROOT < "$PIN_FILE"
+if [ -n "$OPS_ROOT" ] && [ ! -f "$OPS_ROOT/.apexyard-fork" ] && { [ ! -f "$OPS_ROOT/onboarding.yaml" ] || [ ! -f "$OPS_ROOT/apexyard.projects.yaml" ]; }; then OPS_ROOT=""; fi
+MARKER_HOME="${OPS_ROOT:-$(git rev-parse --show-toplevel)}"
+echo "MARKER_HOME=$MARKER_HOME (pin: ${OPS_ROOT:-none})"
+. "$MARKER_HOME/.claude/hooks/_lib-review-markers.sh"
+PR_HOST_REPO=$(pr_base_repo 114 acme/demo); echo "PR_HOST_REPO=$PR_HOST_REPO"
+echo "REX_MARKER=$(review_marker_path "$PR_HOST_REPO" 114 rex "$MARKER_HOME")"
+sed -n 380,530p "$MARKER_HOME/.claude/hooks/_lib-review-markers.sh"
+R="C:/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad/r114"
+cat > "$R/rex-review-r1.md" <<'REVIEW'
+The verdict is APPROVED. Both named tests now hold under the KAN-243 load, and no blocking finding remains. The next action is the operator's merge decision. Seven advisory findings and two nits are below for a later PR or ticket.
+
+## Code Review: PR #114
+
+**Commit**: `d7a04656257146b2d268542c0a4cdface6637dbd`
+**Scope**: `Full` (round 1, Standard tier)
+
+### Summary
+
+The PR changes one test file, `tests/api/stock-timing.test.ts` (+49/-2). `scripts/stock-timing.ts` and its 15-second statement timeout are unchanged.
+
+- The midway test now also accepts the exact line `TEST case=(stock-costs|1|2) error=unexpected`.
+- The Rex S1 test runs the script again, up to 3 runs in all, while a run printed `57014`.
+
+### Acceptance Criteria
+
+| Issue | Criterion | Status | Evidence |
+|-------|-----------|--------|----------|
+| KAN-246 | 1. Both cases above pass 20 of 20 under the KAN-243 load (3 write-heavy workers on a private Postgres), with saved output. | Met | I read all 22 saved run logs. Each shows both named tests as passed, and "2 passed, 5 skipped (7)". The 5 skipped tests are the filtered ones. The load script started 3 workers with a 2-hour limit, and the 22 runs took 54 minutes. The load log has no error. The S1 test took 17.0 to 52.4 s (median 28 s), against 16.2 to 19.9 s in the quiet whole-file runs. |
+| KAN-246 | 2. Each case still fails when the behaviour it guards is broken (a mutation check, as in KAN-243 AC 2). | Met | Midway test: `leak` fails at the pattern and `dirty` fails at the snapshot. S1 test: `exit0`, `leak`, `dirty`, `scratch` and `timeout` all fail. I read each failure message in the logs. The `exit0` gap of the midway test is older than this PR (finding A6). |
+| KAN-246 | 3. The fix does not raise the C1 timing script's own statement timeout for real runs, unless the operator agrees. | Met | The diff against `4ea9654` holds the test file only. `scripts/stock-timing.ts:285` still sets 15000. |
+
+### Checklist Results
+
+- Architecture & Design: N/A. The PR changes test code only.
+- Code Quality: ✅ Pass. The new names are clear, and the helpers are small. Two comments need a correction (A1, A2).
+- Testing: ✅ Pass. The retry cannot hide a lasting fault, as the next section shows. The limits are in A3 to A5.
+- Security: ✅ Pass. The wider pattern still rejects a server message, a host and a driver code. The PR adds no secret.
+- Performance: ✅ Pass. Loaded runs with a `57014` took 48 s and 87 s, so 3 attempts fit in the 600 s test limit.
+- PR Description & Glossary: ✅ Pass. The body has a summary, the ticket link and a glossary. Some statements need a correction (A7).
+- Summary Bullet Narrative: ✅ Pass. Each change states its cause, evidence and fix.
+- Technical Decisions (AgDR): N/A. A retry in one test and a wider test pattern are routine and reversible.
+- Adopter Handbooks: ✅ Pass. `commit-message-quality.md` and `strict-mode.md` apply. The commit body explains the reason, and the diff adds no `any`, `as` or `@ts-ignore`. No private handbook exists for this topic.
+- Fallow Static Analysis (JS/TS): N/A. The CLI is not installed on this machine.
+
+### Can the retry or the wider pattern hide a fault?
+
+- **Lasting rows.** The test takes its snapshot before the first attempt (line 596) and compares it after the last one (line 614). So a row that any attempt left behind fails the test.
+- **Same start.** Each run makes a new `ReservedIds`, so the trigger on id `RESERVED_ID_BASE + 2` fires in every attempt.
+- **Slow script.** The `timeout` mutation ran 3 attempts and failed. `tests/api/inventory-timing.test.ts` still holds the 10-second budget apart from this file.
+- **Trigger of the retry.** I ran the helper from the file with a stubbed script. It retried on `error=57014` and `scratch_check_error=57014` only. `40P01`, a wrong count and an `ms` value of 57014 did not start a retry.
+- **Assertions.** Every assertion reads the last run, and the exit code, `stderr` and count checks are unchanged.
+- **Pattern.** I ran both patterns on 23 sample lines. The new one accepts only the 3 exact `error=unexpected` lines in addition. The S1 test still uses the strict pattern, so `error=unexpected` fails there.
+
+### Issues Found
+
+None that block the merge.
+
+### Suggestions
+
+**Advisory**
+
+- **A1. `tests/api/stock-timing.test.ts:131-137`: the comment names the wrong race.** It says that either `57P01` or the closed socket arrives first. postgres.js 3.4.8 keeps a FATAL error until `ReadyForQuery`, and the server never sends that message after a FATAL. So the statement in flight always gets `CONNECTION_CLOSED`.
+  - Evidence: no saved harness run printed a case line with `57P01`. The raw-error log has `57P01` only on the later `select count(*)` of a new connection. I also ran postgres.js against a local stand-in server that ends the connection. In 40 runs it never gave `57P01` to a case.
+  - What depends on timing is whether the script prints the case line at all before it ends. The accepted lines and the stated rates stay correct, so this does not block.
+  - Replacement: "postgres.js reports the lost connection without a SQLSTATE, so `codeOf` prints `unexpected`. The script does not always reach that line before it ends: about 1 run in 20 on a quiet machine and 1 in 4 under write load print it (KAN-246)."
+- **A2. `tests/api/stock-timing.test.ts:50-58` contradicts the retry.** That comment says the S1 database exists so that "its run is the first on its tables", because a rerun ran past the 15 seconds. The retry at line 170 is such a rerun. The build measured 2 series of 3 runs on one database with no slowdown (case 2: 8.9 to 9.7 s). Add that result to the comment.
+- **A3. `tests/api/stock-timing.test.ts:161-173`: nothing checks a discarded attempt's output.** The log keeps only its `57014` lines. An unexpected line, or an `unchanged=no`, in a discarded run is not seen by itself. The risk is low, because the test at lines 436-458 checks the timeout path in full. Check each attempt against `STDOUT_LINE`, and require `TEST unchanged=yes` before a rerun.
+- **A4. No real run has shown the retry recover.** It fired only in the `timeout` mutation, where it cannot succeed. The real S1 test never showed `57014` in the build's unfixed runs: 3 of 6 passed, and 3 failed in setup. Only the harness reproduced it (1 run in 8). The PR body does not give the unfixed S1 result.
+- **A5. The file can still fail under load, and the re-run rule ends at this merge.**
+  - The midway test fails at line 426 when the script itself cannot connect. That occurred in 4 of 52 loaded harness runs (`ended=false`). The raw-error log shows `CONNECT_TIMEOUT localhost:5435`, written by the script's own `codeOf`. So it is not only a harness or setup fault, as the build report states. Add this evidence to KAN-264.
+  - The tests at lines 436 and 460 also need `stock-costs` to finish in 15 seconds. The PR notes name only the first test of the file. One loaded harness run printed `case=stock-costs error=57014`.
+- **A6. `scripts/stock-timing.ts` can crash on a lost connection. This is older than this PR and needs its own ticket.**
+  - In my stand-in runs, postgres.js wrote to a null socket after the close (`connection.js:255`). Node then stopped with an uncaught `TypeError` and exit code 1. That occurred in 20 of 20 runs with a statement in flight, and in 0 of 20 between statements.
+  - This explains why the midway test passed the `exit0` mutation. The body's reason, "the process exits 1 on a lost connection anyway", holds only for a statement in flight.
+  - The crash prints a stack with file paths to `stderr`. The script's header (lines 102-103) promises counts and times only. The midway test does not read `stderr`.
+  - One loaded harness run also hung for about 30 minutes after the kill (run 19).
+- **A7. The PR body needs four corrections.**
+  - Local CI is no longer queued. Run 2 passed at this head.
+  - The missed midway run after the fix was not a `CONNECT_TIMEOUT`. The dev server did not answer within 240 s (`Vite environment "nitro" is unavailable`).
+  - The raw-error counts (55, 22 and 12) do not match the saved log, which has 70, 26 and 14. The log also holds later runs. The conclusion does not change.
+  - The `exit0` reason needs the limit in A6.
+
+**Nits**
+
+- **N1. `tests/api/stock-timing.test.ts:148-152`:** a `57014` outside a case prints on `stderr` only, for example from the two inserts at `scripts/stock-timing.ts:288-293`. The helper does not retry it, and the test then fails. That is the safe direction, but the comment can say so.
+- **N2. `tests/api/stock-timing.test.ts:112` and `:161`:** each attempt has a 600 s limit, equal to the limit of the whole test. A shorter limit for each attempt would stop a hung rerun earlier.
+
+### Validation
+
+**Run in this review**
+
+- The head on GitHub is `d7a04656257146b2d268542c0a4cdface6637dbd`, and the worktree has the same commit with no local change.
+- Both patterns and the retry helper, extracted from the file at this head, ran in Node with sample lines and a stubbed script. Results are above.
+- postgres.js 3.4.8 ran against a local stand-in server, 46 runs in all. The stand-in is not a real Postgres, and it ran on Windows with Node 24.
+
+**Read in this review**
+
+- All 22 final run logs, the 8 mutation logs, the load logs, the raw-error log and the harness logs of the build.
+- The first six mutations ran on a test copy with an extra table-count probe in setup. The probe does not change an assertion.
+- The 22 runs came before a line-wrap change in `hitStatementTimeout`. The whole file then passed 7 of 7 once, with no load.
+
+**CI**
+
+- The three hosted checks failed because GitHub did not start the jobs. Each annotation names the billing problem of the account.
+- Local CI stands in for them by operator decision. Run 1 failed on a missing `jq` in the container. Run 2 passed every step at this head: 3,583 unit tests, and 1,325 API tests with `stock-timing.test.ts` 7 of 7. I read both comments but did not see the raw CI log.
+
+**Limits**
+
+- I did not run the API tests, because they need a database.
+- The load log shows a clean start and no error. It does not record throughput, so the running load is inferred from that log and the longer S1 times.
+
+### Verdict
+
+**APPROVED**
+
+All three acceptance criteria are met with saved evidence. The retry starts only on a statement timeout, and a lasting fault still fails the test. The wider pattern admits one fixed word in one test. The advisory findings concern comments, evidence and older script behaviour, so none must be fixed before the merge.
+
+---
+🤖 Reviewed by Rex (Code Reviewer Agent)
+📌 Reviewed commit: `d7a04656257146b2d268542c0a4cdface6637dbd`
+REVIEW
+review_validate_rex_body "$R/rex-review-r1.md"; echo "validate exit $?"
+grep -n ';' "$R/rex-review-r1.md" | head; wc -w "$R/rex-review-r1.md"
