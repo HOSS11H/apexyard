@@ -14,15 +14,23 @@
 #           stdout and stderr, once with no ticket marker and once with a
 #           current ticket for another repo.
 #
-# Each shard file sets KAN266_SHARD (1 to KAN266_SHARDS) and sources this
-# file. A shard runs the cases whose index I has I % KAN266_SHARDS =
-# KAN266_SHARD - 1, so the shards together run every case once.
+# The work is cut into three units per case. Unit 3*I is part 1 for case I
+# (from 0). Units 3*I+1 and 3*I+2 are its dispatcher runs, with no ticket
+# marker and with one. Each shard file sets KAN266_SHARD (1 to
+# KAN266_SHARDS) and sources this file. A shard runs the units whose number
+# U has U % KAN266_SHARDS = KAN266_SHARD - 1, so the shards together run
+# every unit once. One long command takes up to 82 s under bash 3.2 on musl
+# (round 4 of PR #10). Its three units go to three shards. Each shard first
+# checks that the shard files are test_kan266_equivalence_shard_1.sh to
+# _<KAN266_SHARDS>.sh, and that each one sets its own number and the same
+# KAN266_SHARDS.
 #
 # Run modes come from _kan178-reference.sh. In full mode (CI, the Linux
-# Docker run) every case runs. In budget mode (Git for Windows) the base code
+# Docker run) every unit runs. In budget mode (Git for Windows) the base code
 # takes minutes per long command, over the runner's 120 s cap, so the long
 # commands run only with KAN266_LONG_ON_HOST=1 and a raised cap; the edge
-# cases run inside the budget. Each part says how many cases it compared.
+# cases run inside the budget. Each part says how many cases it compared, or
+# that the shard has no unit of that part.
 #
 # This file is sourced by the shard files. It is not a test (no test_ prefix).
 
@@ -61,43 +69,96 @@ kan266_report() {
   echo "PASS: $1 matched the KAN-266 base in $2 of $3 case(s)"
 }
 
+# --- Check the shard files ---------------------------------------------------
+# kan266_shard_files_ok: 0 when the shard files are
+# test_kan266_equivalence_shard_1.sh to _$KAN266_SHARDS.sh, and each one sets
+# its own KAN266_SHARD and the same KAN266_SHARDS, once each. Otherwise some
+# units would run in no shard. It reads the files in bash, with no process.
+kan266_shard_files_ok() {
+  local f line k=1 count=0 own all
+  if [ "$KAN266_SHARD" -lt 1 ] || [ "$KAN266_SHARD" -gt "$KAN266_SHARDS" ]; then
+    echo "FAIL: KAN266_SHARD=$KAN266_SHARD is not 1 to $KAN266_SHARDS" >&2
+    return 1
+  fi
+  for f in "$TEST_DIR"/test_kan266_equivalence_shard_*.sh; do
+    [ -f "$f" ] && count=$((count + 1))
+  done
+  if [ "$count" -ne "$KAN266_SHARDS" ]; then
+    echo "FAIL: found $count shard files, but KAN266_SHARDS is $KAN266_SHARDS" >&2
+    return 1
+  fi
+  while [ "$k" -le "$KAN266_SHARDS" ]; do
+    f="$TEST_DIR/test_kan266_equivalence_shard_$k.sh"
+    own=0
+    all=0
+    if [ -f "$f" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        [ "$line" = "KAN266_SHARD=$k" ] && own=$((own + 1))
+        [ "$line" = "KAN266_SHARDS=$KAN266_SHARDS" ] && all=$((all + 1))
+      done < "$f"
+    fi
+    if [ "$own" -ne 1 ] || [ "$all" -ne 1 ]; then
+      echo "FAIL: $f must set KAN266_SHARD=$k and KAN266_SHARDS=$KAN266_SHARDS, once each" >&2
+      return 1
+    fi
+    k=$((k + 1))
+  done
+}
+kan266_shard_files_ok || exit 1
+
 kan178_reference_dir "$WORK/ref" .claude/hooks || exit 1
 REF="$WORK/ref/.claude/hooks"
 
-# --- Select this shard's cases ----------------------------------------------
-CASES=()
-LABELS=()
-i=-1
-for c in "${KAN266_EDGE[@]}"; do
-  i=$((i + 1))
-  [ $((i % KAN266_SHARDS)) -eq $((KAN266_SHARD - 1)) ] || continue
-  CASES+=("$c"); LABELS+=("edge $i")
-done
+# --- Select this shard's units -----------------------------------------------
+# kan266_add_unit STEP CASE LABEL: add the unit of STEP for CASE. STEP 0 is
+# part 1. STEP 1 and 2 are part 2, with no ticket marker and with one.
+D_CASES=()
+D_LABELS=()
+P2_CASES=()
+P2_LABELS=()
+P2_SETUP=()
+kan266_add_unit() {
+  case "$1" in
+    0) D_CASES+=("$2"); D_LABELS+=("$3") ;;
+    1) P2_CASES+=("$2"); P2_LABELS+=("$3"); P2_SETUP+=(none) ;;
+    *) P2_CASES+=("$2"); P2_LABELS+=("$3"); P2_SETUP+=(ticket) ;;
+  esac
+}
+# One pass per step, so part 2 runs its no-marker units first, as before.
 long_total=0
-for j in "${!KAN266_LONG[@]}"; do
-  i=$((i + 1))
-  [ $((i % KAN266_SHARDS)) -eq $((KAN266_SHARD - 1)) ] || continue
-  long_total=$((long_total + 1))
-  if [ "$KAN178_MODE" = budget ] && [ "${KAN266_LONG_ON_HOST:-0}" != 1 ]; then
-    continue
-  fi
-  CASES+=("${KAN266_LONG[$j]}"); LABELS+=("${KAN266_LONG_NAMES[$j]}")
+for s in 0 1 2; do
+  i=-1
+  for c in "${KAN266_EDGE[@]}"; do
+    i=$((i + 1))
+    [ $(( (3 * i + s) % KAN266_SHARDS )) -eq $((KAN266_SHARD - 1)) ] || continue
+    kan266_add_unit "$s" "$c" "edge $i"
+  done
+  for j in "${!KAN266_LONG[@]}"; do
+    i=$((i + 1))
+    [ $(( (3 * i + s) % KAN266_SHARDS )) -eq $((KAN266_SHARD - 1)) ] || continue
+    long_total=$((long_total + 1))
+    if [ "$KAN178_MODE" = budget ] && [ "${KAN266_LONG_ON_HOST:-0}" != 1 ]; then
+      continue
+    fi
+    kan266_add_unit "$s" "${KAN266_LONG[$j]}" "${KAN266_LONG_NAMES[$j]}"
+  done
 done
 if [ "$KAN178_MODE" = budget ] && [ "${KAN266_LONG_ON_HOST:-0}" != 1 ] && [ "$long_total" -gt 0 ]; then
-  echo "NOTE: skipped $long_total long command(s) on this host; set KAN266_LONG_ON_HOST=1 to run them."
+  echo "NOTE: skipped $long_total long command unit(s) on this host; set KAN266_LONG_ON_HOST=1 to run them."
 fi
-total=${#CASES[@]}
-[ "$total" -gt 0 ] || { echo "FAIL: shard $KAN266_SHARD has no case" >&2; exit 1; }
+total1=${#D_CASES[@]}
+total2=${#P2_CASES[@]}
+[ $((total1 + total2)) -gt 0 ] || { echo "FAIL: shard $KAN266_SHARD has no unit" >&2; exit 1; }
 
 # --- Part 1: the detector functions ------------------------------------------
-# detector_answers LIBDIR OUTDIR LIMIT: write each case's answers to
-# OUTDIR/<index>; stop at LIMIT cases.
+# detector_answers LIBDIR OUTDIR LIMIT: write the answers of each part 1
+# case to OUTDIR/<index>; stop at LIMIT cases.
 detector_answers() {
   (
     # shellcheck disable=SC1091
     . "$1/_lib-detect-bash-write.sh"
     k=0
-    for c in "${CASES[@]}"; do
+    for c in "${D_CASES[@]}"; do
       [ "$k" -lt "$3" ] || break
       {
         bash_command_appears_to_write "$c"; echo "appears=$?"
@@ -112,23 +173,27 @@ detector_answers() {
     done
   )
 }
-mkdir -p "$WORK/p1.old" "$WORK/p1.new"
-half=$((SECONDS + (KAN178_DEADLINE - SECONDS) / 2))
-detector_answers "$REF" "$WORK/p1.old" "$total" "$half"
 n1=0
-while [ -f "$WORK/p1.old/$n1" ]; do n1=$((n1 + 1)); done
-detector_answers "$HOOKS" "$WORK/p1.new" "$n1"
-mism=0
-k=0
-while [ "$k" -lt "$n1" ]; do
-  if ! cmp -s "$WORK/p1.old/$k" "$WORK/p1.new/$k"; then
-    mism=$((mism + 1))
-    echo "MISMATCH: detector answers differ for ${LABELS[$k]}" >&2
-    diff "$WORK/p1.old/$k" "$WORK/p1.new/$k" | head -n 10 >&2
-  fi
-  k=$((k + 1))
-done
-kan266_report "KAN-266 shard $KAN266_SHARD detector answers" "$n1" "$total" "$mism" || bad=$((bad + 1))
+if [ "$total1" -gt 0 ]; then
+  mkdir -p "$WORK/p1.old" "$WORK/p1.new"
+  half=$((SECONDS + (KAN178_DEADLINE - SECONDS) / 2))
+  detector_answers "$REF" "$WORK/p1.old" "$total1" "$half"
+  while [ -f "$WORK/p1.old/$n1" ]; do n1=$((n1 + 1)); done
+  detector_answers "$HOOKS" "$WORK/p1.new" "$n1"
+  mism=0
+  k=0
+  while [ "$k" -lt "$n1" ]; do
+    if ! cmp -s "$WORK/p1.old/$k" "$WORK/p1.new/$k"; then
+      mism=$((mism + 1))
+      echo "MISMATCH: detector answers differ for ${D_LABELS[$k]}" >&2
+      diff "$WORK/p1.old/$k" "$WORK/p1.new/$k" | head -n 10 >&2
+    fi
+    k=$((k + 1))
+  done
+  kan266_report "KAN-266 shard $KAN266_SHARD detector answers" "$n1" "$total1" "$mism" || bad=$((bad + 1))
+else
+  echo "NOTE: shard $KAN266_SHARD has no part 1 unit."
+fi
 
 # --- Part 2: the dispatcher ----------------------------------------------------
 make_fork() { # DIR HOOKSRC
@@ -146,11 +211,6 @@ make_fork() { # DIR HOOKSRC
   cp "$SRC_ROOT/.claude/project-config.defaults.json" "$1/.claude/" || return 1
 }
 SB="$WORK/new"; SB_OLD="$WORK/old"
-make_fork "$SB" "$HOOKS" || exit 1
-make_fork "$SB_OLD" "$REF" || exit 1
-SB_P=$(cd "$SB" && pwd -P); SB_OLD_P=$(cd "$SB_OLD" && pwd -P)
-SB_G=$(git -C "$SB" rev-parse --show-toplevel)
-SB_OLD_G=$(git -C "$SB_OLD" rev-parse --show-toplevel)
 payload() { jq -nc --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}'; }
 dispatch() { # FORK COMMAND SIDE
   (
@@ -167,13 +227,20 @@ set_marker() { # none|ticket
   fi
 }
 done2=0
-total2=$((total * 2))
-PER=1
-for setup in none ticket; do
-  set_marker "$setup"
+if [ "$total2" -gt 0 ]; then
+  make_fork "$SB" "$HOOKS" || exit 1
+  make_fork "$SB_OLD" "$REF" || exit 1
+  SB_P=$(cd "$SB" && pwd -P); SB_OLD_P=$(cd "$SB_OLD" && pwd -P)
+  SB_G=$(git -C "$SB" rev-parse --show-toplevel)
+  SB_OLD_G=$(git -C "$SB_OLD" rev-parse --show-toplevel)
+  PER=1
+  cur=""
   k=0
-  for c in "${CASES[@]}"; do
-    if [ "$done2" -gt 0 ] && [ $((SECONDS + PER)) -ge "$KAN178_DEADLINE" ]; then break 2; fi
+  while [ "$k" -lt "$total2" ]; do
+    if [ "$done2" -gt 0 ] && [ $((SECONDS + PER)) -ge "$KAN178_DEADLINE" ]; then break; fi
+    setup=${P2_SETUP[$k]}
+    if [ "$setup" != "$cur" ]; then set_marker "$setup"; cur=$setup; fi
+    c=${P2_CASES[$k]}
     t0=$SECONDS
     dispatch "$SB_OLD" "$c" old
     dispatch "$SB" "$c" new
@@ -181,7 +248,7 @@ for setup in none ticket; do
       sed -e "s|$SB_OLD_P|<SB>|g" -e "s|$SB_OLD_G|<SB>|g" -e "s|$SB_OLD|<SB>|g" "$WORK/d.old.$f" > "$WORK/d.old.$f.n"
       sed -e "s|$SB_P|<SB>|g" -e "s|$SB_G|<SB>|g" -e "s|$SB|<SB>|g" "$WORK/d.new.$f" > "$WORK/d.new.$f.n"
       if ! cmp -s "$WORK/d.old.$f.n" "$WORK/d.new.$f.n"; then
-        fail "dispatcher $f differs from the base ($setup) for ${LABELS[$k]}"
+        fail "dispatcher $f differs from the base ($setup) for ${P2_LABELS[$k]}"
         diff "$WORK/d.old.$f.n" "$WORK/d.new.$f.n" | head -n 10 >&2
       fi
     done
@@ -189,14 +256,16 @@ for setup in none ticket; do
     k=$((k + 1))
     d=$((SECONDS - t0)); [ "$d" -gt "$PER" ] && PER=$d
   done
-done
-[ "$done2" -gt 0 ] || fail "part 2 compared no command"
-if [ "$done2" -lt "$total2" ]; then
-  kan178_partial "$done2" "$total2" "KAN-266 shard $KAN266_SHARD dispatcher runs" || bad=$((bad + 1))
+  [ "$done2" -gt 0 ] || fail "part 2 compared no command"
+  if [ "$done2" -lt "$total2" ]; then
+    kan178_partial "$done2" "$total2" "KAN-266 shard $KAN266_SHARD dispatcher runs" || bad=$((bad + 1))
+  fi
+else
+  echo "NOTE: shard $KAN266_SHARD has no part 2 unit."
 fi
 
 if [ "$bad" -ne 0 ]; then
   echo "FAIL: KAN-266 equivalence shard $KAN266_SHARD of $KAN266_SHARDS found $bad problem(s)" >&2
   exit 1
 fi
-echo "PASS: KAN-266 equivalence shard $KAN266_SHARD of $KAN266_SHARDS ($n1 of $total detector cases, $done2 of $total2 dispatcher runs)"
+echo "PASS: KAN-266 equivalence shard $KAN266_SHARD of $KAN266_SHARDS ($n1 of $total1 detector cases, $done2 of $total2 dispatcher runs)"

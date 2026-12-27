@@ -15,16 +15,18 @@
 # This PC and Linux CI have an iconv that rejects the byte, so the stub is
 # how the musl case runs there.
 #
-# Part 1: with the stub first on PATH and _BDW_VALID=1 exported, the
-#   variable is empty after the library loads, and _bdw_valid_for gives 0
-#   for a command with an invalid byte. At dfa0c049 it gives '|1'.
+# Part 1: with the stub first on PATH, and _BDW_VALID=1 and the probe
+#   answer _BDW_ICONV_TRUST=1 exported, _BDW_VALID is empty after the
+#   library loads, and _bdw_valid_for gives 0 for a command with an invalid
+#   byte. At dfa0c049 it gives '|1'. A library that does not reset the probe
+#   answer when it loads gives '|1' too (review of PR #10).
 # Part 2: with the stub, the five detector answers for three invalid
 #   commands and one valid non-ASCII command equal the answers with no iconv
 #   on PATH. Both sides use the same PATH of wrappers. Only the stub differs.
-# Part 3: the host's own iconv. When it rejects 0xFF (glibc, Git for
-#   Windows, macOS libiconv), valid non-ASCII text keeps the fast path
-#   (_BDW_VALID=1). When it does not (musl), that text takes the slow path.
-#   One shell probes at most once.
+# Part 3: the host's own iconv. When it rejects 0xFF, valid non-ASCII text
+#   keeps the fast path (_BDW_VALID=1). glibc and Git for Windows reject the
+#   byte. macOS is expected to reject it, but was not run. When it does not
+#   (musl), that text takes the slow path. One shell probes at most once.
 #
 # HOOKS_OVERRIDE runs the test against another hooks directory.
 
@@ -63,8 +65,8 @@ mkdir -p "$STUB"
 printf '#!/bin/sh\ncat >/dev/null\nexit 0\n' > "$STUB/iconv"
 chmod +x "$STUB/iconv"
 
-# --- Part 1: the stub, and an exported _BDW_VALID=1 -------------------------
-probe=$(PATH="$STUB:$PATH" _BDW_VALID=1 "$BASH" -c '
+# --- Part 1: the stub, and an exported _BDW_VALID=1 and _BDW_ICONV_TRUST=1 ---
+probe=$(PATH="$STUB:$PATH" _BDW_VALID=1 _BDW_ICONV_TRUST=1 "$BASH" -c '
   . "$1"
   printf "%s|" "${_BDW_VALID-unset}"
   f() { local _BDW_VALID="${_BDW_VALID:-}"; _bdw_valid_for "$1"; printf "%s" "$_BDW_VALID"; }
