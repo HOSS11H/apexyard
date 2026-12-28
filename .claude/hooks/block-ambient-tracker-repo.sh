@@ -134,20 +134,72 @@ fi
 # unqualified (#1503, review of PR #1511). Put such a command on one line,
 # or remove the skip token, to pass with an explicit repository.
 unqualified=0
+# _batr_segment_unqualified SEGMENT: 0 when SEGMENT names a tracker command
+# with no --repo or -R before a standalone `--`.
+_batr_segment_unqualified() {
+  local segment="$1" options
+  # A standalone `--` ends GitHub CLI option parsing. Ignore any repo-like
+  # token after it; only flags before that boundary can authorize the call.
+  options="$(printf '%s' "$segment" | sed -E 's/[[:space:]]--([[:space:]].*)?$//')"
+  printf '%s' "$segment" | LC_ALL=C grep -qE "$TRACKER_PATTERN" \
+    && ! printf '%s' "$options" | grep -qE '(^|[[:space:]])(--repo|-R)(=|[[:space:]])'
+}
 if [ "$JOIN_UNMODELLED" -eq 1 ]; then
   unqualified=1
 else
+  _batr_segs=()
   while IFS= read -r segment; do
-    segment="${segment%%#*}"
-    # A standalone `--` ends GitHub CLI option parsing. Ignore any repo-like
-    # token after it; only flags before that boundary can authorize the call.
-    options="$(printf '%s' "$segment" | sed -E 's/[[:space:]]--([[:space:]].*)?$//')"
-    if printf '%s' "$segment" | LC_ALL=C grep -qE "$TRACKER_PATTERN" \
-      && ! printf '%s' "$options" | grep -qE '(^|[[:space:]])(--repo|-R)(=|[[:space:]])'; then
-      unqualified=1
-      break
-    fi
+    _batr_segs[${#_batr_segs[@]}]="${segment%%#*}"
   done < <(printf '%s\n' "$SCAN_COMMAND" | tr ';|&()' '\n')
+  # KAN-266: a long command has hundreds of segments (each heredoc line is
+  # one), and the old loop ran sed and two greps for each. In the C locale
+  # grep reads each line on its own and a bash string holds no NUL byte, so
+  # one grep over all segments finds the segments that the per-segment grep
+  # matches. Only those segments are checked further, in their order. When
+  # that grep fails, check every segment as before.
+  # grep -U keeps the CRs (review of PR #10). The old check gave grep each
+  # segment with no newline, so grep read every byte of the segment. Git for
+  # Windows grep drops the CRs that come just before a newline, and the
+  # winget jq.exe ends each line of a multi-line command with a CR. The old
+  # grep saw that CR as the white space at the end of TRACKER_PATTERN. With
+  # -U ("do not strip CR characters at EOL") Git for Windows grep reads the
+  # same bytes as the old grep. A grep that drops no CR reads them anyway. A
+  # grep that rejects -U exits with status 2, and the old loop below runs.
+  # Its message goes to /dev/null, so that fallback prints nothing, as the
+  # base printed nothing. A hit line that does not start with a line number
+  # sets unqualified=1.
+  _batr_rc=0
+  _batr_hits=""
+  if [ "${#_batr_segs[@]}" -gt 0 ]; then
+    _batr_hits=$(printf '%s\n' "${_batr_segs[@]}" | LC_ALL=C grep -UnE "$TRACKER_PATTERN" 2>/dev/null) || _batr_rc=$?
+  fi
+  if [ "$_batr_rc" -le 1 ]; then
+    # Split the hit lines with builtins: a heredoc here would need a temp
+    # file under bash 3.2, and a failed write would read as "no hits".
+    _batr_rest=$_batr_hits
+    while [ -n "$_batr_rest" ]; do
+      _batr_hit=${_batr_rest%%$'\n'*}
+      case "$_batr_rest" in
+        *$'\n'*) _batr_rest=${_batr_rest#*$'\n'} ;;
+        *) _batr_rest="" ;;
+      esac
+      _batr_n=${_batr_hit%%:*}
+      case "$_batr_n" in
+        ''|*[!0123456789]*) unqualified=1; break ;;
+      esac
+      if _batr_segment_unqualified "${_batr_segs[$((_batr_n - 1))]}"; then
+        unqualified=1
+        break
+      fi
+    done
+  else
+    for segment in "${_batr_segs[@]}"; do
+      if _batr_segment_unqualified "$segment"; then
+        unqualified=1
+        break
+      fi
+    done
+  fi
 fi
 [ "$unqualified" -eq 1 ] || exit 0
 

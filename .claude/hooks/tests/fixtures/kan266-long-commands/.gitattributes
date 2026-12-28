@@ -1,0 +1,3 @@
+# KAN-266: these files are hook inputs. Keep their bytes the same on every
+# checkout: LF line endings, also where core.autocrlf is true.
+*.txt text eol=lf

@@ -1,0 +1,29 @@
+S="C:/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad"
+K="$S/kan235"
+W="C:/Users/dev/Documents/GitHub/portfolio/workspace/demo/.claude/worktrees/feature-232-page-widths"
+V="$K/verify"
+node "$V/recount.mjs" "$K/shots/d5/measure" > "$V/recount.txt" 2>&1; echo "recount exit $?"
+{
+echo "== is PR111 head tree equal to main"; git -C "$W" diff --stat 0aa027434f6e6ad2ab4b8786a1dedf6dc563ea9a 4ea9654 | tail -3; echo "(end)"
+echo "== remote refs (read only)"; git -C "$W" ls-remote origin refs/heads/main refs/heads/feature/KAN-233-side-panels refs/heads/feature/KAN-235-inventory-tables
+echo "== is 8438b63 known here"; git -C "$W" cat-file -t 8438b63 2>&1; git -C "$W" log -1 --format='%H %cI %s' 8438b63 2>&1; git -C "$W" merge-base --is-ancestor 8438b63 HEAD 2>&1; echo "ancestor exit $?"
+echo "== D3 ahead"; git -C "$W" rev-list --count origin/feature/KAN-233-side-panels..feature/KAN-233-side-panels
+echo "== files changed by both"; git -C "$W" diff --name-only 4ea9654 HEAD | sort > "$V/d5-files.txt"; git -C "$W" diff --name-only 4ea9654 feature/KAN-233-side-panels | sort > "$V/d3-files.txt"; comm -12 "$V/d5-files.txt" "$V/d3-files.txt"
+echo "== d5 name-status"; git -C "$W" diff --name-status 4ea9654 HEAD
+echo "== d3 files"; cat "$V/d3-files.txt"
+T=6d5e856c77efe0f545cae8bd2be8273d93486a77
+for l in ar en; do git -C "$W" show $T:messages/$l.json > "$V/m-$l.json"; node -e 'const fs=require("fs");const t=fs.readFileSync(process.argv[1],"utf8");const o=JSON.parse(t);const k=[...t.matchAll(/^\s*"([^"]+)":/gm)].map(x=>x[1]);console.log(process.argv[1].slice(-7),Object.keys(o).length,"raw",k.length,"dups",k.length-new Set(k).size)' "$V/m-$l.json"; done
+echo "== hand edit lines in merged tree"
+git -C "$W" show $T:docs/technical-designs/desktop-layout.md > "$V/merged-dl.md"
+git -C "$W" show $T:docs/technical-designs/inventory.md > "$V/merged-inv.md"
+git -C "$W" show $T:docs/agdr/AgDR-0039-react-table-for-list-tables.md > "$V/merged-39.md"
+grep -nE 'D4-1 to D4|D4-10|D4-11|Each D5 table that sets|a press with text selected|middle-click|middle click' "$V/merged-dl.md" | cut -c1-260
+echo -- inv; grep -nE 'D153 to|D257|^<<<<<<<|^=======|^>>>>>>>' "$V/merged-inv.md" | cut -c1-160
+echo -- 39; grep -nE '^<<<<<<<|^=======|^>>>>>>>' "$V/merged-39.md"
+echo -- dl; grep -nE '^<<<<<<<|^=======|^>>>>>>>' "$V/merged-dl.md"
+echo "== D3 tests that read source files or name D5 files"
+git -C "$W" grep -nE 'inventory\.index|inventory\.suppliers|readFileSync|StockRecordList|RecordList' feature/KAN-233-side-panels -- tests/unit | cut -c1-200
+echo "== D3 symbols"; git -C "$W" grep -nE 'closeDecision|useDraftEdits\(|usePanelBusy\(|<PanelBusy' feature/KAN-233-side-panels -- src | cut -c1-190
+} > "$V/batch2.txt" 2>&1
+head -c 16000 "$V/batch2.txt"
+echo; echo =====RECOUNT; cat "$V/recount.txt" | head -c 13500

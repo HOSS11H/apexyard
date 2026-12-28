@@ -1,0 +1,14 @@
+cd C:/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad/kan233/answers && cat > sync.sh <<'EOF'
+WT=/c/Users/dev/Documents/GitHub/portfolio/workspace/demo/.claude/worktrees/feature-233-save-limit
+tar -C "$WT" -cf - src tests docs | docker exec -i demo-228b-build bash -c "tar -C /w233b -xf -"
+EOF
+cat > gates.sh <<'EOF'
+# usage: gates.sh <logname>   full unit project, tsc, eslint and prettier on the changed files
+A=/c/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad/kan233/answers
+LOG="$A/$1.log"
+bash $A/sync.sh
+FILES="src/components/StockSheetParts.tsx src/components/BookingPaymentsSheet.tsx src/components/ClientSettleSheet.tsx src/components/ClientEditSheet.tsx src/components/ExpenseForm.tsx src/components/SupplierSheet.tsx src/components/ProductForm.tsx src/components/ProductSheet.tsx src/routes/bookings.tsx src/routes/employees.index.tsx src/routes/expenses.tsx tests/unit/booking-detail-panel.test.tsx tests/unit/booking-reverse-panel.test.tsx tests/unit/save-limit.test.tsx tests/unit/save-limit-forms.test.tsx tests/unit/save-limit-product-sheet.test.tsx tests/unit/save-limit-wiring.test.ts tests/api/booking-repeat-save.test.ts docs/technical-designs/desktop-layout.md"
+bash /c/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad/local-ci/light.sh "kan233b-gates" docker exec demo-228b-build bash -c "cd /w233b && prlimit --core=1:1 --pid \$\$; npx vitest run --project unit > .unit.txt 2>&1; echo unit-exit \$?; sed 's/\x1b\[[0-9;]*m//g' .unit.txt | grep -E '×|FAIL|Test Files|Tests ' | cut -c1-240 | head -60; npx tsc --noEmit > .tsc.txt 2>&1; echo tsc-exit \$?; head -40 .tsc.txt | cut -c1-240; npx eslint $FILES > .eslint.txt 2>&1; echo eslint-exit \$?; head -60 .eslint.txt | cut -c1-240; npx prettier --check $FILES > .prettier.txt 2>&1; echo prettier-exit \$?; head -30 .prettier.txt" > "$LOG" 2>&1
+cat "$LOG"
+EOF
+bash gates.sh gates-1

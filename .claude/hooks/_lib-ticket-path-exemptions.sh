@@ -156,6 +156,111 @@ ticket_path_own_toplevel() {
   printf '%s' "$own_root"
 }
 
+# KAN-266: in-shell (_to) forms of the functions above. Each sets VAR to
+# what its printing form prints, with the steps unchanged, and caches the
+# directory lookups (_path_memo in _lib-path-resolve.sh). A gate judges every
+# write target of a command, and on Git for Windows each nested $(...) of
+# the printing forms costs a process start. They need _path_cs_to and
+# _path_memo, so callers use them only when _lib-path-resolve.sh is loaded
+# (_ticket_path_to_ok). Bash only.
+_ticket_path_to_ok() {
+  declare -F _path_cs_to >/dev/null 2>&1 && declare -F _path_memo >/dev/null 2>&1
+}
+
+_ticket_path_existing_dir_to() {
+  local __tpe_dir="$2" __tpe_up
+  while [ -n "$__tpe_dir" ] && [ "$__tpe_dir" != "/" ] && [ ! -d "$__tpe_dir" ]; do
+    _ticket_path_dirname_to __tpe_up "$__tpe_dir"; [ "$__tpe_up" = "$__tpe_dir" ] && break; __tpe_dir="$__tpe_up"
+  done
+  if [ -d "$__tpe_dir" ]; then
+    printf -v "$1" '%s' "$__tpe_dir"
+  else
+    printf -v "$1" '%s' ''
+  fi
+}
+
+_ticket_path_collapse_dots_to() {
+  local __tpd_p="$2" __tpd_out="" __tpd_seg __tpd_rest
+  case "$__tpd_p" in
+    /*) ;;
+    *) printf -v "$1" '%s' "$__tpd_p"; return 0 ;;
+  esac
+  __tpd_rest="${__tpd_p#/}"
+  while [ -n "$__tpd_rest" ]; do
+    case "$__tpd_rest" in
+      */*) __tpd_seg="${__tpd_rest%%/*}"; __tpd_rest="${__tpd_rest#*/}" ;;
+      *) __tpd_seg="$__tpd_rest"; __tpd_rest="" ;;
+    esac
+    case "$__tpd_seg" in
+      ''|.) ;;
+      ..) __tpd_out="${__tpd_out%/*}" ;;
+      *) __tpd_out="$__tpd_out/$__tpd_seg" ;;
+    esac
+  done
+  printf -v "$1" '%s' "${__tpd_out:-/}"
+}
+
+_ticket_path_canonicalize_raw_to() {
+  local __tpr_var="$1" __tpr_p="$2" __tpr_joined="" __tpr_res=""
+  printf -v "$__tpr_var" '%s' ''
+  [ -n "$__tpr_p" ] || return 0
+  if [ "${TICKET_PATH_MAP_DRIVE:-1}" = 1 ] && declare -F _windows_path_to_posix_to >/dev/null 2>&1 \
+     && declare -F _drive_path_is_ambiguous >/dev/null 2>&1 && ! _drive_path_is_ambiguous "$__tpr_p"; then
+    _windows_path_to_posix_to __tpr_p "$__tpr_p"
+  fi
+  case "$__tpr_p" in
+    /*) __tpr_joined="$__tpr_p" ;;
+    *) __tpr_joined="${PWD%/}/$__tpr_p" ;;
+  esac
+  if command -v _resolve_real_path >/dev/null 2>&1; then
+    if declare -F _resolve_real_path_to >/dev/null 2>&1; then
+      _resolve_real_path_to __tpr_res "$__tpr_joined"
+      _path_cs_to __tpr_res
+    else
+      __tpr_res=$(_resolve_real_path "$__tpr_joined")
+    fi
+    if [ -n "$__tpr_res" ]; then
+      printf -v "$__tpr_var" '%s' "$__tpr_res"
+      return 0
+    fi
+  fi
+  # The rare local fallback: run the printing form's steps as before.
+  __tpr_res=$(_ticket_path_canonicalize_raw "$2")
+  printf -v "$__tpr_var" '%s' "$__tpr_res"
+}
+
+_ticket_path_canonicalize_to() {
+  local __tpk_raw=""
+  printf -v "$1" '%s' ''
+  _ticket_path_canonicalize_raw_to __tpk_raw "$2"
+  _path_cs_to __tpk_raw
+  [ -n "$__tpk_raw" ] || return 0
+  _ticket_path_collapse_dots_to "$1" "$__tpk_raw"
+}
+
+ticket_path_own_toplevel_to() {
+  local __tpo_var="$1" __tpo_canon="" __tpo_cdir="" __tpo_dir="" __tpo_root=""
+  printf -v "$__tpo_var" '%s' ''
+  [ -n "$2" ] || return 0
+  if [ "${3:-}" = "canonical" ]; then
+    __tpo_canon="$2"
+  else
+    _ticket_path_canonicalize_to __tpo_canon "$2"
+    _path_cs_to __tpo_canon
+  fi
+  [ -n "$__tpo_canon" ] || return 0
+  _ticket_path_dirname_to __tpo_cdir "$__tpo_canon"
+  _ticket_path_existing_dir_to __tpo_dir "$__tpo_cdir"
+  _path_cs_to __tpo_dir
+  if [ -n "$__tpo_dir" ]; then
+    _path_memo __tpo_root "top|$PWD|$__tpo_dir" _path_git_toplevel "$__tpo_dir" || __tpo_root=""
+  fi
+  if [ -n "$__tpo_root" ] && [ -d "$__tpo_root" ]; then
+    _path_memo __tpo_root "pwdP|$PWD|$__tpo_root" _path_physical_dir "$__tpo_root" || true
+  fi
+  printf -v "$__tpo_var" '%s' "$__tpo_root"
+}
+
 # Match meta / docs exemptions for one write target.
 ticket_path_is_meta_exempt() {
   local file_path="$1"
@@ -164,9 +269,18 @@ ticket_path_is_meta_exempt() {
 
   [ -n "$file_path" ] || return 1
 
-  canon=$(_ticket_path_canonicalize "$file_path")
-  [ -n "$canon" ] || return 1
-  own_root=$(ticket_path_own_toplevel "$canon" canonical)
+  if _ticket_path_to_ok; then
+    # KAN-266: the same values, without the nested subshells.
+    _ticket_path_canonicalize_to canon "$file_path"
+    _path_cs_to canon
+    [ -n "$canon" ] || return 1
+    ticket_path_own_toplevel_to own_root "$canon" canonical
+    _path_cs_to own_root
+  else
+    canon=$(_ticket_path_canonicalize "$file_path")
+    [ -n "$canon" ] || return 1
+    own_root=$(ticket_path_own_toplevel "$canon" canonical)
+  fi
   rel="$canon"
 
   if [ -n "$own_root" ]; then

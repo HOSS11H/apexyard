@@ -363,6 +363,20 @@ if [ -f "$HOOK_DIR/_lib-detect-bash-write.sh" ]; then
   HAVE_BDW_LIB=1
 fi
 
+# _rmw_may_hold TEXT LIT (KAN-266): 1 only when no grep below can match
+# because `echo "$TEXT"` lacks LIT, a literal the grep's pattern needs. The
+# gate calls the greps once per write target, and on Git for Windows each
+# echo | grep costs two process starts. With xpg_echo on, echo turns
+# backslash escapes into bytes TEXT does not hold, so the answer is then
+# always 0. Without it, echo prints TEXT, or nothing for a lone option word.
+_rmw_may_hold() {
+  shopt -q xpg_echo && return 0
+  case "$1" in
+    *"$2"*) return 0 ;;
+  esac
+  return 1
+}
+
 _is_marker_target() {
   local text="$1"
   # Match any path ending with a review-marker filename under the reviews dir:
@@ -370,6 +384,7 @@ _is_marker_target() {
   #   *-security.approved     — Security Reviewer gate marker (BLOCKING, #843)
   #   *-architecture.approved — Solution Architect gate marker (BLOCKING, #843)
   #   *-ceo.approved          — CEO gate marker (advisory-only, unchanged)
+  _rmw_may_hold "$text" '.claude/session/reviews/' && _rmw_may_hold "$text" '.approved' || return 1
   echo "$text" | grep -qE '\.claude/session/reviews/[^[:space:]"'"'"']+-(rex|ceo|security|architecture)\.approved'
 }
 
@@ -427,9 +442,12 @@ _is_marker_target() {
 # the shared lib's named interpreter matchers) is a losing race.
 _is_marker_plausible_indirect() {
   local text="$1"
-  if echo "$text" | grep -qE 'review_marker_path|\.claude/session/reviews/'; then
+  if { _rmw_may_hold "$text" 'review_marker_path' || _rmw_may_hold "$text" '.claude/session/reviews/'; } \
+     && echo "$text" | grep -qE 'review_marker_path|\.claude/session/reviews/'; then
     return 0
   fi
+  # Every match starts with a `$`, which no case folding produces.
+  _rmw_may_hold "$text" '$' || return 1
   echo "$text" | grep -qiE '\$\{?[a-z_]*marker[a-z_]*\}?'
 }
 

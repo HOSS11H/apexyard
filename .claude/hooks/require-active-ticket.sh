@@ -224,6 +224,51 @@ sh -c, awk, or another program runs the quoted text, it may write a file.
 The detector does not see every kind of write. Declare a ticket to continue."
 }
 
+# KAN-266: a command can name dozens of write targets, and this gate judges
+# each one. Many lookups give the same answer for every target: the git top
+# of a directory, the physical form of a directory, the ops root of a repo
+# root and the workspace dir. On Git for Windows each lookup costs one or
+# more process starts. _ratc_memo runs a lookup once per key and reuses its
+# output and exit status for the rest of this hook run. A key holds every
+# input the lookup reads: its arguments and $PWD. The files a lookup reads do
+# not change while the hook runs, and the hook writes none of them. The
+# tables are indexed arrays, because bash 3.2 has no associative arrays.
+_RATC_MEMO_K=()
+_RATC_MEMO_V=()
+_RATC_MEMO_R=()
+# _ratc_memo VAR KEY FUNC ARG...: VAR=$(FUNC ARG...), with FUNC's status.
+# When _lib-path-resolve.sh loaded, use its table (_path_memo), so the
+# libraries reuse the lookups this gate made, under the same keys.
+_ratc_memo() {
+  if declare -F _path_memo >/dev/null 2>&1; then
+    _path_memo "$@"
+    return
+  fi
+  local __rm_var="$1" __rm_key="$2" __rm_i=0 __rm_out __rm_rc
+  shift 2
+  while [ "$__rm_i" -lt "${#_RATC_MEMO_K[@]}" ]; do
+    if [ "${_RATC_MEMO_K[$__rm_i]}" = "$__rm_key" ]; then
+      printf -v "$__rm_var" '%s' "${_RATC_MEMO_V[$__rm_i]}"
+      return "${_RATC_MEMO_R[$__rm_i]}"
+    fi
+    __rm_i=$((__rm_i + 1))
+  done
+  __rm_out=$("$@")
+  __rm_rc=$?
+  _RATC_MEMO_K[__rm_i]=$__rm_key
+  _RATC_MEMO_V[__rm_i]=$__rm_out
+  _RATC_MEMO_R[__rm_i]=$__rm_rc
+  printf -v "$__rm_var" '%s' "$__rm_out"
+  return "$__rm_rc"
+}
+# The lookups, exactly as the call sites ran them inside $(...).
+_ratc_git_toplevel() { git -C "$1" rev-parse --show-toplevel 2>/dev/null; }
+_ratc_git_toplevel_here() { git rev-parse --show-toplevel 2>/dev/null; }
+_ratc_git_dir_abs() { git -C "$1" rev-parse --absolute-git-dir 2>/dev/null; }
+_ratc_git_common_dir_abs() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
+_ratc_physical_dir() { cd "$1" 2>/dev/null && pwd -P; }
+_ratc_workspace_dir() { portfolio_workspace_dir 2>/dev/null; }
+
 # A review scratch clone must live under a temporary directory. Check the
 # physical path so a symlinked temp directory cannot expand this boundary.
 _ratc_in_temp_dir() {
@@ -250,7 +295,7 @@ _ratc_path_has_symlink_component() {
     [ -n "$candidate" ] && [ -d "$candidate" ] || continue
     candidate="${candidate%/}"
     [ -n "$candidate" ] || continue
-    physical=$(cd "$candidate" 2>/dev/null && pwd -P) || continue
+    _ratc_memo physical "pwdP|$PWD|$candidate" _ratc_physical_dir "$candidate" || continue
     case "$path" in
       "$candidate"/*)
         probe="$physical/${path#"$candidate"/}"
@@ -319,9 +364,14 @@ _ratc_evaluate_target() {
     '$TMPDIR'/*|'${TMPDIR}'/*|'$TMP'/*|'${TMP}'/*) return 0 ;;  # temp dir → outside the repo
   esac
   # Bare whole-target variable only (no path/extension tail) → exempt.
-  if printf '%s' "$FILE_PATH" | grep -qE '^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$'; then
-    return 0
-  fi
+  # KAN-266: every match starts with `$`, so a target without one skips grep.
+  case "$FILE_PATH" in
+    *'$'*)
+      if printf '%s' "$FILE_PATH" | grep -qE '^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$'; then
+        return 0
+      fi
+      ;;
+  esac
 
   if [ -z "$FILE_PATH" ] && [ "$TOOL_NAME" != "Bash" ]; then
     return 0
@@ -400,7 +450,7 @@ _ratc_evaluate_target() {
           _ratc_dirname_to _fp_up "$_fp_dir"; [ "$_fp_up" = "$_fp_dir" ] && break; _fp_dir="$_fp_up"
         done
         if [ -d "$_fp_dir" ]; then
-          REPO_ROOT=$(git -C "$_fp_dir" rev-parse --show-toplevel 2>/dev/null)
+          _ratc_memo REPO_ROOT "top|$PWD|$_fp_dir" _ratc_git_toplevel "$_fp_dir"
           # When the file's repo is a LINKED git worktree the worktree dir
           # inherits the main branch's files — including anchor files like
           # onboarding.yaml / apexyard.projects.yaml.  The OPS_ROOT walk-up
@@ -412,8 +462,8 @@ _ratc_evaluate_target() {
           # later per-worktree branch detection (which re-reads git from
           # _fdir) unaffected.
           if [ -n "$REPO_ROOT" ]; then
-            _wt_gd=$(git -C "$_fp_dir" rev-parse --absolute-git-dir 2>/dev/null)
-            _wt_gcd=$(git -C "$_fp_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+            _ratc_memo _wt_gd "gd|$PWD|$_fp_dir" _ratc_git_dir_abs "$_fp_dir"
+            _ratc_memo _wt_gcd "gcd|$PWD|$_fp_dir" _ratc_git_common_dir_abs "$_fp_dir"
             if [ -n "$_wt_gd" ] && [ -n "$_wt_gcd" ] && [ "$_wt_gd" != "$_wt_gcd" ]; then
               _main_root=$(dirname "$_wt_gcd")
               [ -d "$_main_root" ] && REPO_ROOT="$_main_root"
@@ -423,13 +473,13 @@ _ratc_evaluate_target() {
         ;;
       *)
         # Relative path (Bash write-target): resolve against CWD.
-        REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
+        _ratc_memo REPO_ROOT "top.|$PWD" _ratc_git_toplevel_here
         ;;
     esac
   fi
   # Fallback: FILE_PATH empty (Bash command, no extractable target).
   if [ -z "$REPO_ROOT" ]; then
-    REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
+    _ratc_memo REPO_ROOT "top.|$PWD" _ratc_git_toplevel_here
   fi
 
   # KAN-178 L8b: git prints the repo root as C:/... on Windows. A
@@ -491,7 +541,7 @@ _ratc_evaluate_target() {
     . "$HOOK_DIR/_lib-ops-root.sh"
     # Pass REPO_ROOT as the walk-up start dir when available; the pin
     # resolver ignores the start dir and uses the session pin directly.
-    OPS_ROOT=$(resolve_ops_root "${REPO_ROOT:-}")
+    _ratc_memo OPS_ROOT "ops|$PWD|${REPO_ROOT:-}" resolve_ops_root "${REPO_ROOT:-}"
     # A cloned ops fork carries the same anchor files, so without a pin the
     # target walk can identify the scratch clone as OPS_ROOT. For a review
     # target in a temp repo, prefer the session's working directory only
@@ -538,7 +588,9 @@ _ratc_evaluate_target() {
     . "$HOOK_DIR/_lib-read-config.sh"
     # shellcheck source=/dev/null
     . "$HOOK_DIR/_lib-portfolio-paths.sh"
-    resolved_ws=$(portfolio_workspace_dir 2>/dev/null)
+    # The sourcing above clears the library's own cache, so every target
+    # computed the same value again (KAN-266).
+    _ratc_memo resolved_ws "ws|$PWD" _ratc_workspace_dir
     if [ -n "$resolved_ws" ]; then
       WORKSPACE_DIR="$resolved_ws"
     fi
@@ -598,7 +650,13 @@ _ratc_evaluate_target() {
       /*) _og_abs_target="$FILE_PATH" ;;
       *)  _og_abs_target="$PWD/$FILE_PATH" ;;
     esac
-    _og_real_target="$(_resolve_real_path "$_og_abs_target")"
+    if declare -F _resolve_real_path_to >/dev/null 2>&1 && declare -F _path_cs_to >/dev/null 2>&1; then
+      # KAN-266: the same value, without a subshell.
+      _resolve_real_path_to _og_real_target "$_og_abs_target"
+      _path_cs_to _og_real_target
+    else
+      _og_real_target="$(_resolve_real_path "$_og_abs_target")"
+    fi
     if [ -n "$_og_real_target" ]; then
       local _og_has_symlink=0
       if _ratc_path_has_symlink_component "$_og_abs_target" \
@@ -619,10 +677,10 @@ _ratc_evaluate_target() {
       # was resolved via a non-canonical path (e.g. a CWD-based walk-up
       # that never ran through `pwd -P`).
       if [ -n "$OPS_ROOT" ]; then
-        _og_real_ops="$(cd "$OPS_ROOT" 2>/dev/null && pwd -P)"
+        _ratc_memo _og_real_ops "pwdP|$PWD|$OPS_ROOT" _ratc_physical_dir "$OPS_ROOT"
       fi
       if [ -n "$WORKSPACE_DIR" ] && [ -d "$WORKSPACE_DIR" ]; then
-        _og_real_ws="$(cd "$WORKSPACE_DIR" 2>/dev/null && pwd -P)"
+        _ratc_memo _og_real_ws "pwdP|$PWD|$WORKSPACE_DIR" _ratc_physical_dir "$WORKSPACE_DIR"
       fi
 
       # RAW check — the pre-resolution absolute target against the
@@ -672,7 +730,7 @@ _ratc_evaluate_target() {
         _ratc_dirname_to _og_up "$_og_probe"; [ "$_og_up" = "$_og_probe" ] && break; _og_probe="$_og_up"
       done
       if [ -n "$_og_probe" ] && [ -d "$_og_probe" ]; then
-        _og_git_root=$(git -C "$_og_probe" rev-parse --show-toplevel 2>/dev/null) || _og_git_root=""
+        _ratc_memo _og_git_root "top|$PWD|$_og_probe" _ratc_git_toplevel "$_og_probe" || _og_git_root=""
       fi
       if [ -n "$_og_git_root" ]; then
         _og_in_git=1
@@ -786,7 +844,13 @@ _ratc_evaluate_target() {
   local MARKER="" PER_WORKTREE_MARKER="" PER_PROJECT_MARKER=""
   local FALLBACK_MARKER="${MARKER_HOME:-${OPS_ROOT:-${REPO_ROOT:-.}}}/.claude/session/current-ticket"
   if command -v active_ticket_project_for_path >/dev/null 2>&1; then
-    MARKER=$(active_ticket_marker_for_path "$FILE_PATH")
+    if declare -F active_ticket_to_ok >/dev/null 2>&1 && active_ticket_to_ok; then
+      # KAN-266: the same value, without the nested subshells.
+      active_ticket_marker_for_path_to MARKER "$FILE_PATH"
+      _path_cs_to MARKER
+    else
+      MARKER=$(active_ticket_marker_for_path "$FILE_PATH")
+    fi
   fi
   if [ -n "$MARKER" ]; then
     return 0

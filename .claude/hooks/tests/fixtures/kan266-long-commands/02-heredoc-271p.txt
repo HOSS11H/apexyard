@@ -1,0 +1,280 @@
+cd C:/Users/dev/Documents/GitHub/portfolio/workspace/demo/.claude/worktrees/feature-236-statistics && python - <<'EOF'
+p='tests/unit/stock-record-list.test.tsx'
+raw=open(p,encoding='utf8',newline='').read()
+crlf='\r\n' in raw
+t=raw.replace('\r\n','\n')
+def rep(old,new):
+    global t
+    assert old in t, old[:50]
+    t=t.replace(old,new,1)
+
+rep("""  QueryClientProvider,
+  infiniteQueryOptions,
+  useInfiniteQuery,
+} from '@tanstack/react-query'
+import type { RecordRow } from '@/components/StockRecordCard'
+""","""  QueryClientProvider,
+  infiniteQueryOptions,
+  queryOptions,
+  useInfiniteQuery,
+} from '@tanstack/react-query'
+import type { RecordRow } from '@/components/StockRecordCard'
+import type { RecordFilters } from '@/lib/record-filters'
+""")
+rep("""import { useListFailure } from '@/hooks/use-list-failure'
+import { resetTablePageSizes }""","""import { useListFailure } from '@/hooks/use-list-failure'
+import { resolveRecordFilters } from '@/lib/record-filters'
+import { resetTablePageSizes }""")
+rep("""vi.mock('@/lib/app-context', () => ({ useCurrency: () => 'EGP' }))""","""vi.mock('@/lib/app-context', () => ({
+  useCurrency: () => 'EGP',
+  useAppContext: () => ({ branding: { weekStart: 'monday' } }),
+}))""")
+rep("""  failAll: false,
+  calls: [] as Array<number>,
+})""","""  failAll: false,
+  calls: [] as Array<number>,
+  // The rows that any filter leaves, and the filters of each call (KAN-222).
+  filteredTotal: 120,
+  filterCalls: [] as Array<{ page: number; filters: object }>,
+  supplierCalls: 0,
+})""")
+rep("""// The options of `stockRecordsInfiniteQueryOptions`, with the server call
+// swapped. The query key starts with 'inventory', as the real one does.
+const options = infiniteQueryOptions({
+  queryKey: ['inventory', 'records', 1, 'sale'] as const,
+  queryFn: async ({ pageParam }) => {
+    server.calls.push(pageParam)
+""","""// The options of `stockRecordsInfiniteQueryOptions`, with the server call
+// swapped. The query key starts with 'inventory', as the real one does, and
+// ends with the filters, as the real one does (KAN-222). Any filter leaves
+// `server.filteredTotal` rows, and no filter leaves `server.total`.
+const optionsFor = (filters: object) =>
+  infiniteQueryOptions({
+    queryKey: ['inventory', 'records', 1, 'sale', filters] as const,
+    queryFn: async ({ pageParam }) => {
+    server.calls.push(pageParam)
+    server.filterCalls.push({ page: pageParam, filters })
+    const total =
+      Object.keys(filters).length > 0 ? server.filteredTotal : server.total
+""")
+rep("""    const from = pageParam * 50
+    const size = Math.min(50, server.total - from)
+    return {
+      records: Array.from({ length: size }, (_, i) => record(from + i + 1)),
+      next: from + size < server.total ? pageParam + 1 : null,
+    }
+  },
+  initialPageParam: 0,
+  getNextPageParam: (last) => last.next ?? undefined,
+})
+vi.mock('@/lib/inventory-queries', () => ({
+  stockRecordsInfiniteQueryOptions: () => options,
+}))""","""    const from = pageParam * 50
+    const size = Math.max(0, Math.min(50, total - from))
+    return {
+      records: Array.from({ length: size }, (_, i) => record(from + i + 1)),
+      next: from + size < total ? pageParam + 1 : null,
+    }
+  },
+  initialPageParam: 0,
+  getNextPageParam: (last) => last.next ?? undefined,
+  })
+const options = optionsFor({})
+const supplierOptions = queryOptions({
+  queryKey: ['inventory', 'suppliers', 1, 'active'] as const,
+  queryFn: async () => {
+    server.supplierCalls += 1
+    return [{ id: 7, name: 'Nour' }]
+  },
+})
+vi.mock('@/lib/inventory-queries', () => ({
+  stockRecordsInfiniteQueryOptions: (
+    _branchId: number,
+    _kind: string,
+    filters: object = {},
+  ) => optionsFor(filters),
+  suppliersQueryOptions: () => supplierOptions,
+}))""")
+rep("""  server.calls = []
+  Element.prototype.hasPointerCapture""","""  server.calls = []
+  server.filteredTotal = 120
+  server.filterCalls = []
+  server.supplierCalls = 0
+  Element.prototype.hasPointerCapture""")
+rep("""function renderList() {
+  return mount(
+    <StockRecordList
+      branchId={1}
+      kind="sale"
+      Card={SaleCard}
+      empty="No sales"
+      emptyHint="Hint"
+    />,
+  )
+}
+""","""function renderList() {
+  return mount(
+    <StockRecordList
+      branchId={1}
+      kind="sale"
+      view="sales"
+      filters={{}}
+      onFiltersChange={() => {}}
+      Card={SaleCard}
+      empty="No sales"
+      emptyHint="Hint"
+    />,
+  )
+}
+
+// The list with the filters held in state, as the page holds them in the
+// address. The two buttons stand for the sheet's Apply and a chip's remove.
+function FilteredList({ view = 'sales' as const }: { view?: 'sales' }) {
+  const [filters, setFilters] = useState<RecordFilters>({})
+  return (
+    <>
+      <button onClick={() => setFilters({ reversed: true })}>filters-on</button>
+      <button onClick={() => setFilters({ reversed: false })}>filters-other</button>
+      <button onClick={() => setFilters({})}>filters-off</button>
+      <StockRecordList
+        branchId={1}
+        kind="sale"
+        view={view}
+        filters={filters}
+        onFiltersChange={setFilters}
+        Card={SaleCard}
+        empty="No sales"
+        emptyHint="Hint"
+      />
+    </>
+  )
+}
+""")
+rep("import { resolveRecordFilters } from '@/lib/record-filters'\n","")
+rep("""import type { RecordFilters } from '@/lib/record-filters'
+""","""import type { RecordFilters } from '@/lib/record-filters'
+""")
+t += """
+// --- The filters (KAN-222, D245) ---
+
+describe('the list with filters', () => {
+  const tableText = () => within(
+    document.querySelector<HTMLElement>('[data-slot="list-table"]')!,
+  )
+
+  it('shows the filter row while the list loads, and when it is empty', async () => {
+    server.total = 0
+    mount(<FilteredList />)
+    // First paint: the page is still loading.
+    expect(screen.getByRole('button', { name: /records_filter/ })).toBeTruthy()
+    await flush()
+    expect(screen.getByText('No sales')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /records_filter/ })).toBeTruthy()
+  })
+
+  it('sends the filters to the query, with a stable key', async () => {
+    mount(<FilteredList />)
+    await flush()
+    fireEvent.click(screen.getByText('filters-on'))
+    await flush()
+    expect(server.filterCalls.at(-1)).toEqual({
+      page: 0,
+      filters: { reversed: true },
+    })
+  })
+
+  it('goes back to page 1 after a filter change, also when the filtered rows are cached', async () => {
+    window.localStorage.setItem(KEY, '25')
+    mount(<FilteredList />)
+    await flush()
+    // Unfiltered: 500 rows. Step to page 2 of the table.
+    fireEvent.click(tableText().getByRole('button', { name: /Next/ }))
+    await flush()
+    expect(screen.getByText('Page 2')).toBeTruthy()
+    // A filter starts again on page 1 with its own rows.
+    fireEvent.click(screen.getByText('filters-on'))
+    await flush()
+    expect(screen.getByText('Page 1')).toBeTruthy()
+    fireEvent.click(tableText().getByRole('button', { name: /Next/ }))
+    await flush()
+    expect(screen.getByText('Page 2')).toBeTruthy()
+    // Back to no filter. Its rows are in the cache, so no load shows, and the
+    // table must still start on page 1. Without the key it would stay on 2.
+    fireEvent.click(screen.getByText('filters-off'))
+    await flush()
+    expect(screen.getByText('Page 1')).toBeTruthy()
+    expect(screen.queryByText('Page 2')).toBeNull()
+  })
+
+  it('keeps the rows-per-page size after a filter change', async () => {
+    window.localStorage.setItem(KEY, '25')
+    mount(<FilteredList />)
+    await flush()
+    await pick('50')
+    fireEvent.click(screen.getByText('filters-on'))
+    await flush()
+    expect(
+      screen.getByRole('combobox', { name: /Rows per page/ }).textContent,
+    ).toBe('50')
+    expect(window.localStorage.getItem(KEY)).toBe('50')
+    expect(bodyRows()).toBe(50)
+  })
+
+  it('starts Show more again from its first page of 50 after a filter change', async () => {
+    mount(<FilteredList />)
+    await flush()
+    fireEvent.click(cardsView().getByRole('button', { name: 'Show more' }))
+    await flush()
+    expect(cardsView().getAllByRole('listitem')).toHaveLength(100)
+    server.calls = []
+    fireEvent.click(screen.getByText('filters-on'))
+    await flush()
+    expect(server.calls).toEqual([0])
+    expect(cardsView().getAllByRole('listitem')).toHaveLength(50)
+    expect(cardsView().getByRole('button', { name: 'Show more' })).toBeTruthy()
+  })
+
+  it('says that no record matches when a filter leaves none, and the old text without one', async () => {
+    server.filteredTotal = 0
+    mount(<FilteredList />)
+    await flush()
+    expect(screen.queryByText(messages.text('records_no_match'))).toBeNull()
+    fireEvent.click(screen.getByText('filters-on'))
+    await flush()
+    expect(screen.getByText(messages.text('records_no_match'))).toBeTruthy()
+    expect(screen.queryByText('No sales')).toBeNull()
+    expect(screen.queryByText('Hint')).toBeNull()
+    fireEvent.click(screen.getByText('filters-off'))
+    await flush()
+    expect(screen.queryByText(messages.text('records_no_match'))).toBeNull()
+  })
+
+  it('keeps the filtered rows when the next page fails, and Retry loads only that page', async () => {
+    mount(<FilteredList />)
+    await flush()
+    fireEvent.click(screen.getByText('filters-on'))
+    await flush()
+    server.failPages.add(1)
+    fireEvent.click(cardsView().getByRole('button', { name: 'Show more' }))
+    await flush()
+    expect(cardsView().getAllByRole('listitem')).toHaveLength(50)
+    expect(cardsView().getByRole('alert')).toBeTruthy()
+    server.filterCalls = []
+    fireEvent.click(cardsView().getByRole('button', { name: /Retry/ }))
+    await flush()
+    expect(server.filterCalls).toEqual([
+      { page: 1, filters: { reversed: true } },
+    ])
+    expect(cardsView().getAllByRole('listitem')).toHaveLength(100)
+  })
+
+  it('reads no supplier list until the filter sheet opens', async () => {
+    mount(<FilteredList />)
+    await flush()
+    expect(server.supplierCalls).toBe(0)
+  })
+})
+"""
+t=t.replace("import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'","import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'\nimport { useState } from 'react'")
+open(p,'w',encoding='utf8',newline='').write(t.replace('\n','\r\n') if crlf else t)
+EOF

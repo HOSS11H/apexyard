@@ -1,0 +1,14 @@
+W=C:/Users/dev/Documents/GitHub/portfolio/workspace/demo/.claude/worktrees/feature-234-clients-table; cd $W
+K=C:/Users/dev/AppData/Local/Temp/claude/0000000000000000/00000000-0000-4000-8000-000000000000/scratchpad/kan233
+strip() { sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$1" | tr -d '\r'; }
+echo "== prettier output vs HEAD"; for f in booking-payments-sheet.test.tsx removal-sheet.test.tsx employees-page.test.tsx panel-wiring.test.ts delivery-sheet.test.tsx; do echo "$f: $(git show HEAD:tests/unit/$f | tr -d '\r' | diff - <(tr -d '\r' < $K/r2fmt/$f) | grep -c '^[<>]')"; done
+echo "== blame of carried prettier lines"; git blame -s -L78,78 HEAD -- tests/unit/panel-guard.test.ts; git blame -s -L22,22 -L110,115 HEAD -- tests/unit/side-panel.test.tsx; git blame -s -L69,69 HEAD -- src/components/ui/alert-dialog.tsx
+echo "== delivery diff main..89d06b5"; git diff --stat 4ea9654..89d06b5 -- tests/unit/delivery-sheet.test.tsx
+echo "== files per commit after 0d4cc8b"; for c in b534433 7147fa9 5434c80 89d06b5 0285dc1 da7bd1d 9f6b67f; do echo "$c: $(git show --name-only --format= $c | tr '\n' ' ')"; done
+echo "== 89d06b5 AgDR + rows"; git show 89d06b5 -- docs | tr -d '\r' | grep -E '^[+-]' | cut -c1-900
+echo "== withTimeout users"; sed -n 25,60p src/components/StockSheetParts.tsx | tr -d '\r'; grep -rnE 'answerIn|raceSave|SAVE_TIMEOUT_MS|withSave|sendWith' src/components src/routes | cut -c1-140 | head -30
+echo "== line nos"; grep -nE '^\| (KAN-233 B[34] A[ ,]|Solution Architect \| Tariq \| 2026-12-20|Code Reviewer \| Rex \| 2026-12-21)' docs/technical-designs/desktop-layout.md | cut -c1-90
+echo "== side-panel counts in fail log"; strip $K/fail-before-side-panel.log | tail -8 | cut -c1-160; strip $K/fail-before-side-panel.log | grep -E 'Tests' 
+echo "== after-all side-panel & delivery fail reason 3"; strip $K/r1fix-after-all.log | sed -n 660,681p | cut -c1-200
+echo "== final"; git status --porcelain -uall; git rev-parse --short HEAD; git ls-remote origin refs/heads/feature/KAN-233-side-panels refs/heads/main
+echo "== wording scan pr-body"; grep -nE 'Q[1-6]|pending|confirm' $K/pr-body.md | cut -c1-160; grep -nE 'open point|Client settle|confirm' docs/technical-designs/desktop-layout.md | cut -c1-120

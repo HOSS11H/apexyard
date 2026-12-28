@@ -28,6 +28,137 @@ if [ -r "$_bdw_lib_dir/_lib-gate-prefilter.sh" ]; then
 fi
 unset _bdw_lib_dir
 
+# --- KAN-266: work per command, not per piece --------------------------------
+# A long command splits into hundreds of pieces (segments), and the per-piece
+# greps and seds cost about half a second each on Git for Windows. The
+# helpers below let a function skip a grep that cannot match, and run one
+# grep or sed over all pieces at once. Each one keeps the old answer:
+#
+#   - A literal guard skips a grep only when a literal that every match of
+#     that grep needs is not a substring of the text. echo with xpg_echo on
+#     can turn escapes into new bytes, so no guard skips anything then.
+#   - The guards and the batched passes run only on text that is pure ASCII
+#     or valid UTF-8 (_bdw_batch_ok). On such text grep reads each line on
+#     its own, so one grep over all pieces gives each piece's matches. An
+#     older GNU grep can treat a whole buffer as binary when one line holds
+#     an invalid byte. Text like that takes the old per-piece path.
+#   - A batched pass that fails returns 1 with no output, and the caller then
+#     runs the old per-piece code.
+#
+# _BDW_VALID is a dynamic-scope local that a public entry point sets once
+# for its raw command. A piece or a view of that command (the views only
+# blank or mask bytes, and never split a UTF-8 sequence) is valid when the
+# command is. Without it the helpers skip nothing.
+
+# The bytes 0x80 to 0xFF, listed one by one, so no range depends on the
+# locale's collation.
+_bdw_hi_bytes=""
+_bdw_i=128
+while [ "$_bdw_i" -lt 256 ]; do
+  printf -v _bdw_o '%o' "$_bdw_i"
+  # shellcheck disable=SC2059  # the format is the octal escape itself
+  printf -v _bdw_c "\\$_bdw_o"
+  _bdw_hi_bytes="$_bdw_hi_bytes$_bdw_c"
+  _bdw_i=$((_bdw_i + 1))
+done
+unset _bdw_i _bdw_o _bdw_c
+
+# _bdw_text_is_ascii TEXT: 0 when TEXT holds no byte of 0x80 or above.
+_bdw_text_is_ascii() {
+  local LC_ALL=C
+  case "$1" in
+    *["$_bdw_hi_bytes"]*) return 1 ;;
+  esac
+  return 0
+}
+
+# _bdw_locale_is_c_or_utf8: 0 when LC_ALL, LC_CTYPE and LANG are each unset,
+# C, POSIX, or a UTF-8 locale, so grep reads text in C or UTF-8.
+_bdw_locale_is_c_or_utf8() {
+  local v
+  for v in "${LC_ALL:-}" "${LC_CTYPE:-}" "${LANG:-}"; do
+    case "$v" in
+      ''|C|POSIX|*.[Uu][Tt][Ff]-8|*.[Uu][Tt][Ff]8|*.[Uu][Tt][Ff]-8@*|*.[Uu][Tt][Ff]8@*) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 0
+}
+
+# _bdw_iconv_rejects_bad: 0 when iconv rejects the byte 0xFF, which is never
+# valid UTF-8. musl's iconv (Alpine) exits 0 on it (Local CI r2 of PR #10).
+# An iconv like that proves nothing, so non-ASCII text then takes the
+# per-piece path, as it does with no iconv. The probe runs once per shell,
+# and only after iconv has accepted a text. The answer starts unknown when
+# the library loads, so the environment cannot set it.
+_BDW_ICONV_TRUST=""
+_bdw_iconv_rejects_bad() {
+  if [ -z "$_BDW_ICONV_TRUST" ]; then
+    if printf '\377' | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
+      _BDW_ICONV_TRUST=0
+    else
+      _BDW_ICONV_TRUST=1
+    fi
+  fi
+  [ "$_BDW_ICONV_TRUST" = 1 ]
+}
+
+# _bdw_batch_ok TEXT: 0 when the guards and batched passes may run on TEXT.
+# Non-ASCII text needs one iconv check, and the first accepted text one
+# probe (_bdw_iconv_rejects_bad). The last answer is cached.
+_BDW_OK_KEY=""
+_BDW_OK_RC=1
+_BDW_OK_SET=0
+_bdw_batch_ok() {
+  shopt -q xpg_echo && return 1
+  [ ${#_bdw_hi_bytes} -eq 128 ] || return 1
+  _bdw_text_is_ascii "$1" && return 0
+  if [ "$_BDW_OK_SET" = 1 ] && [ "$_BDW_OK_KEY" = "$1" ]; then
+    return "$_BDW_OK_RC"
+  fi
+  local rc=1
+  if [ "$_BDW_ICONV_TRUST" != 0 ] && _bdw_locale_is_c_or_utf8 \
+     && command -v iconv >/dev/null 2>&1 \
+     && printf '%s' "$1" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 \
+     && _bdw_iconv_rejects_bad; then
+    rc=0
+  fi
+  _BDW_OK_KEY=$1
+  _BDW_OK_RC=$rc
+  _BDW_OK_SET=1
+  return "$rc"
+}
+
+# _BDW_VALID starts empty when the library loads, as the caches above do.
+# An entry point copies it into its own local, so a value from the
+# environment would otherwise turn on the guards and batches for text that
+# was never checked (review of PR #10).
+_BDW_VALID=""
+
+# _bdw_valid_for TEXT: set _BDW_VALID (a local of the caller) for TEXT,
+# unless a caller further up already set it.
+# Usage: local _BDW_VALID="${_BDW_VALID:-}"; _bdw_valid_for "$raw"
+_bdw_valid_for() {
+  [ -n "${_BDW_VALID:-}" ] && return 0
+  if _bdw_batch_ok "$1"; then _BDW_VALID=1; else _BDW_VALID=0; fi
+}
+
+# _bdw_lits_absent TEXT LIT...: 0 when a grep that needs one of the LITs
+# may be skipped: the text is valid (_BDW_VALID=1), xpg_echo is off, and no
+# LIT is a substring of TEXT.
+_bdw_lits_absent() {
+  [ "${_BDW_VALID:-0}" = 1 ] || return 1
+  shopt -q xpg_echo && return 1
+  local t="$1" l
+  shift
+  for l in "$@"; do
+    case "$t" in
+      *"$l"*) return 1 ;;
+    esac
+  done
+  return 0
+}
+
 _bdw_syntax() {
   if declare -F scrub_bash_command >/dev/null 2>&1; then
     scrub_bash_command "$1"
@@ -42,6 +173,52 @@ _bdw_operators() {
   else
     printf '%s' "$1"
   fi
+}
+
+# KAN-266: a gate calls four of the public functions below on the same
+# command, and each one scrubbed it again, so a long command ran the two
+# scrub awks about ten times per gate. _bdw_scrub_to VAR MODE RAW gives VAR
+# the value that VAR=$(_bdw_MODE "$RAW") gives (MODE is syntax or
+# operators), and keeps the last value of each mode. The scrub reads RAW,
+# the scrub function (or none) and awk, so the key holds RAW, whether the
+# scrub function is defined, and the locale, POSIXLY_CORRECT and PATH that
+# awk sees. An empty value is never kept: the scrub of non-empty text is
+# never empty, so an empty value means that the subshell failed, and the
+# next call runs it again, as before. A subshell inherits the kept values.
+_BDW_SCRUB_SYNTAX_KEY=""
+_BDW_SCRUB_SYNTAX_VAL=""
+_BDW_SCRUB_OPERATORS_KEY=""
+_BDW_SCRUB_OPERATORS_VAL=""
+_bdw_scrub_to() {
+  local __bsc_var="$1" __bsc_mode="$2" __bsc_raw="$3" __bsc_key __bsc_val __bsc_rc=0 __bsc_def=0
+  case "$__bsc_mode" in
+    syntax) declare -F scrub_bash_command >/dev/null 2>&1 && __bsc_def=1 ;;
+    *) declare -F mask_bash_command_operators >/dev/null 2>&1 && __bsc_def=1 ;;
+  esac
+  __bsc_key="$__bsc_def|${LC_ALL-}|${LC_CTYPE-}|${LC_COLLATE-}|${LANG-}|${POSIXLY_CORRECT-}|${PATH-}|$__bsc_raw"
+  if [ "$__bsc_mode" = syntax ]; then
+    if [ -n "${_BDW_SCRUB_SYNTAX_VAL:-}" ] && [ "${_BDW_SCRUB_SYNTAX_KEY:-}" = "$__bsc_key" ]; then
+      printf -v "$__bsc_var" '%s' "$_BDW_SCRUB_SYNTAX_VAL"
+      return 0
+    fi
+    __bsc_val=$(_bdw_syntax "$__bsc_raw") || __bsc_rc=$?
+    if [ -n "$__bsc_val" ]; then
+      _BDW_SCRUB_SYNTAX_KEY=$__bsc_key
+      _BDW_SCRUB_SYNTAX_VAL=$__bsc_val
+    fi
+  else
+    if [ -n "${_BDW_SCRUB_OPERATORS_VAL:-}" ] && [ "${_BDW_SCRUB_OPERATORS_KEY:-}" = "$__bsc_key" ]; then
+      printf -v "$__bsc_var" '%s' "$_BDW_SCRUB_OPERATORS_VAL"
+      return 0
+    fi
+    __bsc_val=$(_bdw_operators "$__bsc_raw") || __bsc_rc=$?
+    if [ -n "$__bsc_val" ]; then
+      _BDW_SCRUB_OPERATORS_KEY=$__bsc_key
+      _BDW_SCRUB_OPERATORS_VAL=$__bsc_val
+    fi
+  fi
+  printf -v "$__bsc_var" '%s' "$__bsc_val"
+  return "$__bsc_rc"
 }
 #
 # Closes the bypass surface where Bash file-writes routed around hooks
@@ -310,6 +487,8 @@ _BDW_REDIRECT_RE='(&>>?|>>?\|?|[0-9]*<>)[[:space:]]*[^[:space:]&|;(<>][^[:space:
 _BDW_REDIRECT_STRIP='s/^[^>]*>(&|>?\|?)[[:space:]]*//'
 
 _bdw_match_redirection() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" '>' && return 1
   echo "$1" | grep -qE "$_BDW_REDIRECT_RE"
 }
 
@@ -421,8 +600,14 @@ _bdw_split_top_level() {
 # added to the alternation.
 # ------------------------------------------------------------------------------
 _bdw_match_redirection_any_segment() {
-  local cmd="$1" seg _bdw_seg_read=0
+  local cmd="$1" seg _bdw_seg_read=0 batch=0 rc=0
+  local -a gt=()
   [ -z "$cmd" ] && return 1
+  # KAN-266: on valid text, collect the segments that hold a `>` (every
+  # redirect match needs one) and ask one grep about all of them. grep
+  # reads each line on its own, so it matches when some segment matches.
+  # A grep error runs the old per-segment loop.
+  [ "${_BDW_VALID:-0}" = 1 ] && ! shopt -q xpg_echo && batch=1
   # Bash 3.2 materialises a here-doc as a temp file. If that write fails
   # (full disk, ulimit -f 0), the loop sees no segments and would report
   # "no write" — a fail-open. Track whether read ran; if it never did,
@@ -431,16 +616,34 @@ _bdw_match_redirection_any_segment() {
   while IFS= read -r seg; do
     _bdw_seg_read=1
     [ -z "$seg" ] && continue
+    if [ "$batch" -eq 1 ]; then
+      case "$seg" in
+        *'>'*) gt[${#gt[@]}]=$seg ;;
+      esac
+      continue
+    fi
     _bdw_match_redirection "$seg" && return 0
   done 2>/dev/null <<BDW_SEGMENTS
 $(_bdw_split_top_level "$cmd")
 BDW_SEGMENTS
   [ "$_bdw_seg_read" -eq 0 ] && return 0
+  if [ "$batch" -eq 1 ] && [ "${#gt[@]}" -gt 0 ]; then
+    # No -q: grep reads all its input, so printf never meets a closed pipe.
+    printf '%s\n' "${gt[@]}" | grep -E "$_BDW_REDIRECT_RE" >/dev/null || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if [ "$rc" -ne 1 ]; then
+      for seg in "${gt[@]}"; do
+        _bdw_match_redirection "$seg" && return 0
+      done
+    fi
+  fi
   return 1
 }
 
 # 2. tee.
 _bdw_match_tee() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" tee && return 1
   echo "$1" | grep -qE '\btee\b'
 }
 
@@ -470,6 +673,8 @@ _bdw_match_tee() {
 _BDW_SED_INPLACE_RE='\bsed[[:space:]]+([^|;&]*[[:space:]])?(-[abnrsuzE]*[iI]|--i(n(-(p(l(a(ce?)?)?)?)?)?)?([=[:space:]]|$))'
 
 _bdw_match_sed_inplace() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" sed && return 1
   echo "$1" | grep -qE "$_BDW_SED_INPLACE_RE"
 }
 
@@ -531,6 +736,8 @@ _bdw_sed_regions() {
 }
 
 _bdw_match_sed_write() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" sed && return 1
   _bdw_sed_regions "$1" | grep -qE "${_BDW_SED_WRITE_POS}[^[:space:]'\"]"
 }
 
@@ -550,12 +757,16 @@ _bdw_sed_write_targets() {
 
 # 4. awk -i inplace.
 _bdw_match_awk_inplace() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" awk && return 1
   echo "$1" | grep -qE '\bawk[[:space:]]+[^|;&]*-i[[:space:]]+inplace\b'
 }
 
 # 5. File-moving builtins (cp, mv, rm, dd, install). Anchored at command-start.
 #    `git rm`, `git mv`, `cp --help`, `rm --version` etc. are excluded.
 _bdw_match_file_movers() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" cp mv rm dd install && return 1
   local cmd="$1"
   # Must contain one of the builtins as the first token of a command segment.
   # Segment delimiters: start-of-line, `;`, `&&`, `||`, `|`, `(`.
@@ -586,6 +797,8 @@ _bdw_match_file_movers() {
 
 # 6. tar -x / tar --extract.
 _bdw_match_tar_extract() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" tar && return 1
   local cmd="$1"
   # Fast reject — must contain `tar`.
   echo "$cmd" | grep -qE '\btar\b' || return 1
@@ -604,6 +817,8 @@ _bdw_match_tar_extract() {
 
 # 7. curl -o / --output.
 _bdw_match_curl_output() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" curl && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\bcurl\b' || return 1
   # `--output FILE` or `-o FILE`. Exclude `--output-dir` (separate flag) by
@@ -622,6 +837,8 @@ _bdw_match_curl_output() {
 
 # 8. wget -O / --output-document.
 _bdw_match_wget_output() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" wget && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\bwget\b' || return 1
   if echo "$cmd" | grep -qE '\bwget\b[^|;&]*(--output-document\b|-O\b)'; then
@@ -635,6 +852,8 @@ _bdw_match_wget_output() {
 #     Avoid --output-directory and other --output-* long options by requiring
 #     `--output` to end the flag token before `=` or whitespace.
 _bdw_match_git_log_diff_output() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" git && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\bgit[[:space:]]' || return 1
   echo "$cmd" | grep -qE '\bgit[[:space:]]+([^|;&]*[[:space:]])?(log|diff)[[:space:]][^|;&]*--output(=|[[:space:]]|$)'
@@ -648,6 +867,8 @@ _bdw_match_git_log_diff_output() {
 #     stays a read. `sort` must be a command word, so the `--sort` option of
 #     another tool (`ps --sort -rss -o pid`) stays a read.
 _bdw_match_sort_output() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" sort && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\bsort\b' || return 1
   echo "$cmd" | grep -qE '(^|[^-[:alnum:]_.])sort[[:space:]][^|;&]*(-[A-Za-z0-9]*o[A-Za-z0-9]*[[:space:]]+|-o[^[:space:]=][^[:space:]]*|--output(=|[[:space:]]+))'
@@ -659,6 +880,8 @@ _bdw_match_sort_output() {
 #     flag must be its own token so `yq '.a' my-i.yaml` and `yq -P '.a' file`
 #     stay reads.
 _bdw_match_yq_inplace() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" yq && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\byq\b' || return 1
   echo "$cmd" | grep -qE '\byq[[:space:]]+([^|;&]*[[:space:]])?(-[A-Za-z0-9]*i[A-Za-z0-9]*\b|--inplace\b)'
@@ -794,6 +1017,8 @@ _BDW_PYTHON_WRITE_RE="\.write_text\b|\.write\b|\bopen\(.*,.*${_BDW_PY_MODE}|\.op
 # 9. Embedded Python (-c) with write keywords. Extended in #153 to include
 #    pathlib touch, shutil copy*/move, os.rename.
 _bdw_match_python_dash_c() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" python && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE "$_BDW_PYTHON_DASH_C_RE" || return 1
   echo "$cmd" | grep -qE "$_BDW_PYTHON_WRITE_RE"
@@ -802,6 +1027,8 @@ _bdw_match_python_dash_c() {
 # 10. Heredoc-fed Python. Extended in #153 for the same keyword list.
 #     Versioned binaries (#1502) share _BDW_PYTHON_BIN with the -c matcher.
 _bdw_match_python_heredoc() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" python && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE "${_BDW_PYTHON_BIN}[[:space:]]+(-[[:space:]]+)?<<" || return 1
   echo "$cmd" | grep -qE "$_BDW_PYTHON_WRITE_RE"
@@ -809,6 +1036,8 @@ _bdw_match_python_heredoc() {
 
 # 11. Embedded Node (-e) with write keywords.
 _bdw_match_node_dash_e() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" node && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\bnode[[:space:]]+(-[^e]*[[:space:]]+)?-e\b' || return 1
   echo "$cmd" | grep -qE '\bwriteFile(Sync)?\b|\.write\b|\bappendFile(Sync)?\b|\bcopyFile(Sync)?\b|\brename(Sync)?\b'
@@ -816,6 +1045,8 @@ _bdw_match_node_dash_e() {
 
 # 12. Heredoc-fed Node (#153).
 _bdw_match_node_heredoc() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" node && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\bnode\b[[:space:]]*<<' || return 1
   echo "$cmd" | grep -qE '\bwriteFile(Sync)?\b|\.write\b|\bappendFile(Sync)?\b|\bcopyFile(Sync)?\b|\brename(Sync)?\b'
@@ -823,6 +1054,8 @@ _bdw_match_node_heredoc() {
 
 # 13. Embedded Ruby (-e).
 _bdw_match_ruby_dash_e() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" ruby && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\bruby[[:space:]]+(-[^e]*[[:space:]]+)?-e\b' || return 1
   echo "$cmd" | grep -qE '\bFile\.write\b|\.write\b|\bFile\.open\([^)]*[wa+]|\bFileUtils\.(cp|mv|rm)\b'
@@ -830,6 +1063,8 @@ _bdw_match_ruby_dash_e() {
 
 # 14. Heredoc-fed Ruby (#153).
 _bdw_match_ruby_heredoc() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" ruby && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\bruby\b[[:space:]]*<<' || return 1
   echo "$cmd" | grep -qE '\bFile\.write\b|\.write\b|\bFile\.open\([^)]*[wa+]|\bFileUtils\.(cp|mv|rm)\b'
@@ -837,6 +1072,8 @@ _bdw_match_ruby_heredoc() {
 
 # 15. Embedded Perl (-e) (#153).
 _bdw_match_perl_dash_e() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" perl && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\bperl[[:space:]]+(-[^e]*[[:space:]]+)?-e\b' || return 1
   # Common perl write idioms: print FH, open(…, ">"), open my $fh, ">", unlink, rename.
@@ -845,6 +1082,8 @@ _bdw_match_perl_dash_e() {
 
 # 16. Embedded PHP (-r) (#153).
 _bdw_match_php_dash_r() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" php && return 1
   local cmd="$1"
   echo "$cmd" | grep -qE '\bphp[[:space:]]+(-[^r]*[[:space:]]+)?-r\b' || return 1
   echo "$cmd" | grep -qE '\bfile_put_contents\b|\bfwrite\b|\bfopen\([^)]*["'\'']\s*[wa+]|\bunlink\b|\brename\b|\bcopy\b'
@@ -854,6 +1093,8 @@ _bdw_match_php_dash_r() {
 #     `go run <file>`, `deno run <file>` / `deno <file.{ts,js,mjs}>`,
 #     `bun <file>` / `bun run <file>`.
 _bdw_match_script_runner() {
+  # KAN-266 guard: every match needs one of these literals.
+  _bdw_lits_absent "$1" go deno bun && return 1
   local cmd="$1"
   # `go run` followed by anything.
   if echo "$cmd" | grep -qE '\bgo[[:space:]]+run\b'; then
@@ -938,8 +1179,10 @@ bash_command_appears_to_write() {
   if declare -F gate_bash_write_may_act >/dev/null 2>&1; then
     gate_bash_write_may_act "$raw" || return 1
   fi
-  cmd=$(_bdw_syntax "$raw")
-  operators=$(_bdw_operators "$raw")
+  local _BDW_VALID="${_BDW_VALID:-}"
+  _bdw_valid_for "$raw"
+  _bdw_scrub_to cmd syntax "$raw"
+  _bdw_scrub_to operators operators "$raw"
 
   # Segment-aware (apexyard#886/#926 round 5) — see
   # _bdw_match_redirection_any_segment for why matching the WHOLE, unsplit
@@ -1035,8 +1278,10 @@ _bdw_quoted_source_write() {
 bash_command_is_deletion_only() {
   local raw="$1" cmd operators
   [ -z "$raw" ] && return 1
-  cmd=$(_bdw_syntax "$raw")
-  operators=$(_bdw_operators "$raw")
+  local _BDW_VALID="${_BDW_VALID:-}"
+  _bdw_valid_for "$raw"
+  _bdw_scrub_to cmd syntax "$raw"
+  _bdw_scrub_to operators operators "$raw"
 
   # Must match _bdw_match_file_movers (covers rm / cp / mv / dd / install).
   _bdw_match_file_movers "$cmd" || return 1
@@ -1114,6 +1359,8 @@ bash_command_is_deletion_only() {
 bash_extract_write_target() {
   local cmd="$1" syntax="${2:-$1}"
   [ -z "$cmd" ] && return 0
+  local _BDW_VALID="${_BDW_VALID:-}"
+  _bdw_valid_for "$cmd"$'\n'"$syntax"
 
   # Output redirection: capture the first target after >, >>, &>, &>>, >|,
   # >>|, or <>. Strip leading number/ampersand for cases like `2> file` /
@@ -1152,8 +1399,10 @@ bash_extract_write_target() {
   # The pattern and the strip now come from _BDW_REDIRECT_RE and
   # _BDW_REDIRECT_STRIP, shared with the matcher and the per-segment
   # extractor (#1414, which also adds the `>&word` form).
-  local target
-  target=$(echo "$cmd" | grep -oE "$_BDW_REDIRECT_RE" \
+  local target=""
+  # KAN-266: each branch below is guarded by a literal that its first grep
+  # needs, so a branch that cannot match starts no process.
+  _bdw_lits_absent "$cmd" '>' || target=$(echo "$cmd" | grep -oE "$_BDW_REDIRECT_RE" \
                 | head -n 1 \
                 | sed -E "$_BDW_REDIRECT_STRIP")
   if [ -n "$target" ]; then
@@ -1164,7 +1413,7 @@ bash_extract_write_target() {
   fi
 
   # tee: capture the first non-flag argument after `tee`.
-  if echo "$syntax" | grep -qE '\btee\b'; then
+  if ! _bdw_lits_absent "$syntax" tee && echo "$syntax" | grep -qE '\btee\b'; then
     target=$(echo "$cmd" | grep -oE '\btee\b[[:space:]]+(-[^[:space:]]+[[:space:]]+)*[^[:space:]&|;]+' \
                   | head -n 1 \
                   | sed -E 's/^tee[[:space:]]+(-[^[:space:]]+[[:space:]]+)*//')
@@ -1179,7 +1428,7 @@ bash_extract_write_target() {
   # sed -i: capture the file argument (last positional after the script).
   # The trigger shares _BDW_SED_INPLACE_RE with the matcher, so the
   # grouped and long spellings (#1414) reach this extraction too.
-  if echo "$cmd" | grep -qE "$_BDW_SED_INPLACE_RE"; then
+  if ! _bdw_lits_absent "$cmd" sed && echo "$cmd" | grep -qE "$_BDW_SED_INPLACE_RE"; then
     target=$(echo "$cmd" | sed -E "s/.*'[^']*'[[:space:]]+([^[:space:]&|;]+).*/\1/")
     if echo "$target" | grep -qE '^[A-Za-z0-9./_~-]+$'; then
       echo "$target"
@@ -1188,7 +1437,7 @@ bash_extract_write_target() {
   fi
 
   # curl -o / --output: capture the path argument (#153).
-  if echo "$cmd" | grep -qE '\bcurl\b[^|;&]*(--output\b|-o\b)'; then
+  if ! _bdw_lits_absent "$cmd" curl && echo "$cmd" | grep -qE '\bcurl\b[^|;&]*(--output\b|-o\b)'; then
     target=$(echo "$cmd" | grep -oE '(--output|-o)[[:space:]]+[^[:space:]&|;]+' \
                   | head -n 1 \
                   | sed -E 's/^(--output|-o)[[:space:]]+//')
@@ -1201,7 +1450,7 @@ bash_extract_write_target() {
   fi
 
   # wget -O / --output-document: same idea (#153).
-  if echo "$cmd" | grep -qE '\bwget\b[^|;&]*(--output-document\b|-O\b)'; then
+  if ! _bdw_lits_absent "$cmd" wget && echo "$cmd" | grep -qE '\bwget\b[^|;&]*(--output-document\b|-O\b)'; then
     target=$(echo "$cmd" | grep -oE '(--output-document|-O)[[:space:]]+[^[:space:]&|;]+' \
                   | head -n 1 \
                   | sed -E 's/^(--output-document|-O)[[:space:]]+//')
@@ -1259,7 +1508,8 @@ bash_extract_write_target() {
   # cp / mv: target is the LAST positional argument (#153).
   # Approximate: tokenise on whitespace, strip pipeline tail, take the last
   # non-flag token. Skip this for `git rm`/`git mv` (subcommands).
-  if echo "$cmd" | grep -qE '(^|[;&|(]|&&|\|\|)[[:space:]]*(cp|mv)([[:space:]]|$)' \
+  if ! _bdw_lits_absent "$cmd" cp mv \
+     && echo "$cmd" | grep -qE '(^|[;&|(]|&&|\|\|)[[:space:]]*(cp|mv)([[:space:]]|$)' \
      && ! echo "$cmd" | grep -qE '^[[:space:]]*git[[:space:]]+(rm|mv)\b'; then
     # Strip everything after a pipeline / list separator to focus on this segment.
     local seg
@@ -1294,8 +1544,11 @@ _bdw_strip_quotes() {
 # exempt target (#1416). Return empty when the destination is uncertain.
 _bdw_cp_mv_target_before_redirect() {
   local seg="$1" syntax="$2" prefix target
-  printf '%s' "$syntax" | grep -qE '(^|[;&|()[:space:]])(cp|mv)[[:space:]]' || return 0
+  # KAN-266: both tests below must pass, and neither has a side effect, so
+  # the `>` test runs first. The grep needs `cp` or `mv` in SYNTAX.
   case "$seg" in *'>'*) ;; *) return 0 ;; esac
+  _bdw_lits_absent "$syntax" cp mv && return 0
+  printf '%s' "$syntax" | grep -qE '(^|[;&|()[:space:]])(cp|mv)[[:space:]]' || return 0
   prefix="${seg%%>*}"
   prefix="${prefix%&}"
   prefix=$(printf '%s' "$prefix" | sed -E 's/[[:space:]]+[0-9]+$//')
@@ -1374,6 +1627,24 @@ BDW_REDIRECTS
 
   _bdw_cp_mv_target_before_redirect "$seg" "$syntax"
 
+  _bdw_tee_operands "$seg" "$syntax"
+
+  # sed -i / cp / mv / curl -o / wget -O: single-target families. Reusing
+  # the existing single-shot extractor on just THIS segment is correct —
+  # a segment is one command, so "first match in the segment" IS "the
+  # match". (This may re-emit a redirection/tee target already captured
+  # above; bash_extract_write_targets dedupes the combined output.)
+  target=$(bash_extract_write_target "$seg" "$syntax")
+  [ -n "$target" ] && printf '%s\n' "$target"
+}
+
+# _bdw_tee_operands SEGMENT SYNTAX: echo every tee operand of SEGMENT, one
+# per line. Moved out of _bdw_targets_from_segment unchanged (KAN-266), so
+# the batched pass below runs the same code.
+_bdw_tee_operands() {
+  local seg="$1" syntax="${2:-$1}" target tee_tail
+  # KAN-266: the grep below needs `tee` in SYNTAX.
+  _bdw_lits_absent "$syntax" tee && return 0
   # ALL tee operands in this segment — `tee a b c` names three targets, not
   # one; the original single-target extractor only ever returned "a".
   #
@@ -1408,14 +1679,123 @@ BDW_REDIRECTS
       [ -n "$target" ] && _bdw_strip_quotes "$target"
     done
   fi
+  return 0
+}
 
-  # sed -i / cp / mv / curl -o / wget -O: single-target families. Reusing
-  # the existing single-shot extractor on just THIS segment is correct —
-  # a segment is one command, so "first match in the segment" IS "the
-  # match". (This may re-emit a redirection/tee target already captured
-  # above; bash_extract_write_targets dedupes the combined output.)
-  target=$(bash_extract_write_target "$seg" "$syntax")
-  [ -n "$target" ] && printf '%s\n' "$target"
+# _bdw_lines_to ARRAY TEXT: split TEXT at newlines into ARRAY, with builtins
+# only. A trailing newline ends the last line and adds no empty one.
+_bdw_lines_to() {
+  local __bl_t="$2" __bl_line
+  eval "$1=()"
+  while [ -n "$__bl_t" ]; do
+    case "$__bl_t" in
+      *$'\n'*)
+        __bl_line=${__bl_t%%$'\n'*}
+        __bl_t=${__bl_t#*$'\n'}
+        ;;
+      *)
+        __bl_line=$__bl_t
+        __bl_t=""
+        ;;
+    esac
+    eval "$1[\${#$1[@]}]=\$__bl_line"
+  done
+}
+
+# _bdw_targets_all_segments CMD (KAN-266)
+#
+# Prints what the old loop in bash_extract_write_targets printed, which ran
+# _bdw_targets_from_segment on each segment of CMD with its syntax segment
+# (syntax_segments, a local of the caller). It reads the same segments, and
+# prints the same lines in the same order, with fewer processes:
+#   - one grep finds every redirect match in every segment that holds a `>`.
+#     grep -n numbers them by segment. grep reads each line on its own, so
+#     the matches are those that the per-segment grep found.
+#   - one sed strips every match. sed edits each line on its own.
+#   - a segment whose first redirect match strips to a non-empty word skips
+#     bash_extract_write_target. That call would take its redirect branch
+#     and print the same word, which the caller's dedupe drops.
+#   - the cp/mv, tee and single-target steps keep their code, behind the
+#     literal guards.
+# It returns 1 when a batched step fails or the counts disagree. The caller
+# then runs the old loop.
+_bdw_targets_all_segments() {
+  local cmd="$1" seg syn line t first i j n nm out rc=0
+  local -a segs=() gt=() gtix=() mseg=() matches=() strips=()
+  [ "${_BDW_VALID:-0}" = 1 ] && ! shopt -q xpg_echo || return 1
+  while IFS= read -r seg; do
+    segs[${#segs[@]}]=$seg
+  done <<BDW_COMMAND_SEGMENTS
+$(_bdw_split_top_level "$cmd")
+BDW_COMMAND_SEGMENTS
+  n=${#segs[@]}
+  [ "$n" -gt 0 ] || return 1
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    case "${segs[i]}" in
+      *'>'*)
+        gt[${#gt[@]}]=${segs[i]}
+        gtix[${#gtix[@]}]=$i
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  if [ "${#gt[@]}" -gt 0 ]; then
+    out=$(printf '%s\n' "${gt[@]}" | grep -noE "$_BDW_REDIRECT_RE") || rc=$?
+    [ "$rc" -le 1 ] || return 1
+    _bdw_lines_to matches "$out"
+    nm=${#matches[@]}
+    j=0
+    while [ "$j" -lt "$nm" ]; do
+      line=${matches[j]}
+      case "$line" in
+        [0-9]*:*) ;;
+        *) return 1 ;;
+      esac
+      i=${line%%:*}
+      case "$i" in
+        *[!0-9]*) return 1 ;;
+      esac
+      [ "$i" -ge 1 ] && [ "$i" -le "${#gt[@]}" ] || return 1
+      mseg[j]=${gtix[i - 1]}
+      matches[j]=${line#*:}
+      j=$((j + 1))
+    done
+    if [ "$nm" -gt 0 ]; then
+      out=$(printf '%s\n' "${matches[@]}" | sed -E "$_BDW_REDIRECT_STRIP") || return 1
+      _bdw_lines_to strips "$out"
+      [ "${#strips[@]}" -eq "$nm" ] || return 1
+    fi
+  fi
+  nm=${#mseg[@]}
+  j=0
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    seg=${segs[i]}
+    # _bdw_targets_from_segment read an empty syntax segment as SEGMENT.
+    syn="${syntax_segments[i]:-}"
+    [ -n "$syn" ] || syn=$seg
+    if [ -n "$seg" ]; then
+      first=""
+      while [ "$j" -lt "$nm" ] && [ "${mseg[j]}" -eq "$i" ]; do
+        t=${strips[j]}
+        [ "$j" -eq 0 ] || [ "${mseg[j - 1]}" -ne "$i" ] && first=$t
+        [ -n "$t" ] && _bdw_strip_quotes "$t"
+        j=$((j + 1))
+      done
+      _bdw_cp_mv_target_before_redirect "$seg" "$syn"
+      _bdw_tee_operands "$seg" "$syn"
+      # With no non-empty first match, the redirect branch of that call
+      # prints nothing, and each other branch needs one of these literals.
+      if [ -z "$first" ] \
+         && ! _bdw_lits_absent "$seg"$'\n'"$syn" tee sed curl wget --output sort yq cp mv; then
+        t=$(bash_extract_write_target "$seg" "$syn")
+        [ -n "$t" ] && printf '%s\n' "$t"
+      fi
+    fi
+    i=$((i + 1))
+  done
+  return 0
 }
 
 # ------------------------------------------------------------------------------
@@ -1441,9 +1821,11 @@ bash_extract_write_targets() {
   local raw="$1" mode="${2:-}" cmd sed_cmd syntax
   local -a syntax_segments=()
   [ -z "$raw" ] && return 0
+  local _BDW_VALID="${_BDW_VALID:-}"
+  _bdw_valid_for "$raw"
   bash_command_appears_to_write "$raw" || return 0
-  cmd=$(_bdw_operators "$raw")
-  syntax=$(_bdw_syntax "$raw")
+  _bdw_scrub_to cmd operators "$raw"
+  _bdw_scrub_to syntax syntax "$raw"
   sed_cmd="$cmd"
   if printf '%s' "$syntax" | grep -qE '(^|[;&|()[:space:]])sed[[:space:]]'; then
     sed_cmd="$raw"
@@ -1463,6 +1845,9 @@ BDW_SYNTAX_SEGMENTS
   # that already saw a write fails closed on the list it gets (#1502).
   local seg_targets=""
   [ "$_bdw_syn_read" -eq 1 ] && seg_targets=$(
+    # KAN-266: the batched pass prints what the loop below prints. It
+    # returns 1 before it prints anything when it cannot run.
+    _bdw_targets_all_segments "$cmd" 2>/dev/null && exit 0
     local index=0
     while IFS= read -r seg; do
       local syntax_seg="${syntax_segments[index]:-}"
@@ -1511,8 +1896,10 @@ bash_command_has_unextractable_write() {
   local raw="$1" syntax operators sed_target yq_target segment index
   local -a syntax_segments=() operator_segments=()
   [ -n "$raw" ] || return 1
-  syntax=$(_bdw_syntax "$raw")
-  operators=$(_bdw_operators "$raw")
+  local _BDW_VALID="${_BDW_VALID:-}"
+  _bdw_valid_for "$raw"
+  _bdw_scrub_to syntax syntax "$raw"
+  _bdw_scrub_to operators operators "$raw"
 
   _bdw_match_awk_inplace "$syntax" && return 0
   _bdw_match_tar_extract "$syntax" && return 0
@@ -1548,7 +1935,10 @@ BDW_OPERATOR_SEGMENTS
   [ "$_bdw_op_read" -eq 0 ] && return 0
   [ "${#syntax_segments[@]}" -eq "${#operator_segments[@]}" ] || return 0
   for ((index=0; index<${#syntax_segments[@]}; index++)); do
-    if printf '%s' "${syntax_segments[index]}" | grep -qE '(^|[;&|()[:space:]])(cp|mv)[[:space:]]' \
+    # KAN-266: the two greps need `cp` or `mv`, and `>`.
+    if ! _bdw_lits_absent "${syntax_segments[index]}" cp mv \
+        && ! _bdw_lits_absent "${operator_segments[index]}" '>' \
+        && printf '%s' "${syntax_segments[index]}" | grep -qE '(^|[;&|()[:space:]])(cp|mv)[[:space:]]' \
         && printf '%s' "${operator_segments[index]}" | grep -q '>'; then
       [ -n "$(_bdw_cp_mv_target_before_redirect "${operator_segments[index]}" "${syntax_segments[index]}")" ] || return 0
     fi
